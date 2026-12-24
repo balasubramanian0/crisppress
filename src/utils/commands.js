@@ -7,7 +7,7 @@ export function buildFfmpegArgs(inputPath, outputPath, settings) {
   const encoder = settings.encoder || 'libx264';
   const rf = String(settings.rf ?? 25);
 
-  const args = ['-hide_banner', '-y', '-i', inputPath];
+  const args = ['-hide_banner', '-nostdin', '-y', '-i', inputPath, '-map', '0:v:0', '-map', '0:a:0?'];
 
   const vfParts = [];
   if (res.scaleFilter) vfParts.push(res.scaleFilter);
