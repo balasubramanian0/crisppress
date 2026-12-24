@@ -32,6 +32,57 @@ function hasWebCodecs() {
 }
 
 /**
+ * Probes the browser's WebCodecs VideoEncoder to find the fastest supported
+ * hardware-accelerated H.264 configuration without reducing visual quality.
+ */
+async function detectFastestH264Config(width, height, bitrate, framerate) {
+  const candidates = [
+    { accel: 'prefer-hardware', codec: 'avc1.640028', label: 'GPU' }, // High L4.0
+    { accel: 'prefer-hardware', codec: 'avc1.4d0028', label: 'GPU' }, // Main L4.0
+    { accel: 'prefer-hardware', codec: 'avc1.42e028', label: 'GPU' }, // Constrained Baseline L4.0
+    { accel: 'prefer-hardware', codec: 'avc1.640033', label: 'GPU' }, // High L5.1 (1440p/4K)
+    { accel: 'no-preference', codec: 'avc1.640028', label: 'Auto' },
+    { accel: 'no-preference', codec: 'avc1.4d0028', label: 'Auto' }
+  ];
+
+  // Some Windows hardware encoders reject ultra-low bitrates for 1080p; check exact first,
+  // then probe slightly higher ceiling only if hardware refuses.
+  const bitrateChecks = [bitrate];
+  if (bitrate < 550_000) bitrateChecks.push(550_000);
+
+  for (const br of bitrateChecks) {
+    for (const c of candidates) {
+      try {
+        const res = await window.VideoEncoder.isConfigSupported({
+          codec: c.codec,
+          width,
+          height,
+          bitrate: br,
+          bitrateMode: 'variable',
+          hardwareAcceleration: c.accel,
+          ...(framerate ? { framerate } : {})
+        });
+        if (res?.supported) {
+          return {
+            hardwareAcceleration: c.accel,
+            bitrate: br,
+            engineLabel: c.label
+          };
+        }
+      } catch {
+        /* try next candidate */
+      }
+    }
+  }
+
+  return {
+    hardwareAcceleration: 'no-preference',
+    bitrate,
+    engineLabel: 'Auto'
+  };
+}
+
+/**
  * Picks a safe output filename inside a FileSystemDirectoryHandle without
  * overwriting the exact source file being read from disk.
  */
@@ -59,10 +110,73 @@ async function resolveWritableHandle(directoryHandle, desiredName, sourceFile) {
 }
 
 /**
+ * Helper: always create a fresh Output instance per Conversion.init() attempt
+ * (Mediabunny throws "options.output must be fresh" if reused after a failed init).
+ */
+async function initConversionSafely({ input, createOutput, videoOptions, audioOptions }) {
+  const attempts = [];
+
+  // 1. Try preferred config (GPU + audio setting)
+  attempts.push({ video: videoOptions, audio: audioOptions });
+
+  // 2. Retry with no-preference hardware mode if prefer-hardware rejected
+  if (videoOptions.hardwareAcceleration === 'prefer-hardware') {
+    attempts.push({
+      video: { ...videoOptions, hardwareAcceleration: 'no-preference' },
+      audio: audioOptions
+    });
+  }
+
+  // 3. Retry preserving original audio track if audio transcoding failed
+  if (audioOptions) {
+    attempts.push({
+      video: { ...videoOptions, hardwareAcceleration: 'no-preference' },
+      audio: undefined
+    });
+  }
+
+  let lastError = null;
+  for (const attempt of attempts) {
+    try {
+      const output = createOutput();
+      const conv = await Conversion.init({
+        input,
+        output,
+        tracks: 'primary',
+        video: attempt.video,
+        ...(attempt.audio ? { audio: attempt.audio } : {}),
+        showWarnings: false
+      });
+
+      const audioDropped =
+        attempt.audio &&
+        Array.isArray(conv.discardedTracks) &&
+        conv.discardedTracks.some(
+          (d) => d.track?.type === 'audio' && d.reason === 'no_encodable_target_codec'
+        );
+
+      if (conv.isValid && !audioDropped) {
+        return conv;
+      }
+      lastError = new Error(
+        `Invalid config: ${(conv.discardedTracks || []).map((d) => `${d.track?.type}:${d.reason}`).join(', ')}`
+      );
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw lastError || new Error('WEBCODECS_UNSUPPORTED');
+}
+
+/**
  * Primary engine: Hardware-accelerated WebCodecs via Mediabunny.
- * Streams input directly from disk (BlobSource) and streams output straight
- * to the chosen folder (StreamTarget) — zero 2GB RAM limit, zero thread hangs,
- * and 10x–30x faster than WASM FFmpeg on Snipping Tool recordings.
+ * Key speed optimizations (without sacrificing video quality):
+ * - Probes hardware H.264 encoder first (GPU path)
+ * - Copies AAC audio directly instead of decoding/re-encoding hours of voice audio
+ * - Fresh Output instance per retry (prevents silent fallback to slow WASM!)
+ * - 16 MiB streaming chunks directly to disk (fewer NTFS/SSD flush stalls)
+ * - 10s keyframe interval for screen/class recordings (fewer redundant full frames)
  */
 async function compressWithWebCodecs({
   file,
@@ -93,9 +207,13 @@ async function compressWithWebCodecs({
   };
 
   try {
-    onStatus?.('Analyzing video stream…');
-    const duration = (await input.computeDuration().catch(() => 0)) || 0;
-    const videoTrack = await input.getPrimaryVideoTrack();
+    onStatus?.('Analyzing video & selecting fastest encoder…');
+    const [durationRaw, videoTrack, audioTrack] = await Promise.all([
+      input.computeDuration().catch(() => 0),
+      input.getPrimaryVideoTrack(),
+      input.getPrimaryAudioTrack().catch(() => null)
+    ]);
+    const duration = durationRaw || 0;
     if (!videoTrack) {
       throw new Error('No video track found in this file.');
     }
@@ -103,21 +221,32 @@ async function compressWithWebCodecs({
     const srcWidth = (await videoTrack.getDisplayWidth?.()) || videoTrack.displayWidth || 1920;
     const srcHeight = (await videoTrack.getDisplayHeight?.()) || videoTrack.displayHeight || 1080;
 
-    // Estimate crisp target bitrate from user's RF slider + resolution + content type
-    const est = estimateOutput(
-      { size: file.size, duration: duration || 1800, width: srcWidth, height: srcHeight },
-      settings
-    );
-    // Keep headroom so variable bitrate handles moving slides/scrolling cleanly
-    const targetVideoBps = Math.max(180_000, Math.round(est.videoKbps * 1000 * 1.15));
-
     // Never upscale resolution
     const maxHeights = { '1080p': 1080, '720p': 720, '480p': 480 };
     const requestedMaxH = maxHeights[settings.resolution] || null;
     const outHeight = requestedMaxH && srcHeight > requestedMaxH ? requestedMaxH : undefined;
-    const outFps = settings.fps && settings.fps !== 'source' ? Number(settings.fps) : undefined;
+    const targetHeight = outHeight || srcHeight;
+    const targetWidth = outHeight
+      ? Math.max(2, Math.round((srcWidth * outHeight) / srcHeight / 2) * 2)
+      : srcWidth;
 
-    // Stream straight to disk when user picked a Save As folder (no RAM cap!)
+    const requestedFps = settings.fps && settings.fps !== 'source' ? Number(settings.fps) : undefined;
+    const sourceStats = await videoTrack.computePacketStats?.(60).catch(() => null);
+    const sourceFps = sourceStats?.averagePacketRate || 0;
+    const outFps =
+      requestedFps && (!sourceFps || sourceFps > requestedFps + 1) ? requestedFps : undefined;
+
+    // Compute RF-matched target bitrate (preserves full visual quality!)
+    const est = estimateOutput(
+      { size: file.size, duration: duration || 1800, width: srcWidth, height: srcHeight },
+      settings
+    );
+    const baseVideoBps = Math.max(180_000, Math.round(est.videoKbps * 1000 * 1.15));
+
+    // Probe real hardware GPU encoder support
+    const hw = await detectFastestH264Config(targetWidth, targetHeight, baseVideoBps, outFps);
+
+    // Stream straight to disk in 16 MiB chunks when user picked a Save As folder
     let canDirectWrite = false;
     if (directoryHandle) {
       try {
@@ -134,88 +263,64 @@ async function compressWithWebCodecs({
       writable = resolved.writable;
       finalFilename = resolved.finalName;
       savedDirectly = true;
-      target = new StreamTarget(writable, { chunked: true, chunkSize: 4 * 1024 * 1024 });
+      target = new StreamTarget(writable, { chunked: true, chunkSize: 16 * 1024 * 1024 });
     } else {
       target = new BufferTarget();
     }
 
-    const format =
-      outExt === 'mkv'
-        ? new MkvOutputFormat()
-        : new Mp4OutputFormat({ fastStart: savedDirectly ? false : 'in-memory' });
+    const createOutput = () =>
+      new Output({
+        format:
+          outExt === 'mkv'
+            ? new MkvOutputFormat()
+            : new Mp4OutputFormat({ fastStart: savedDirectly ? false : 'in-memory' }),
+        target
+      });
 
-    const output = new Output({ format, target });
+    // Screen/class recordings are mostly static: 10s keyframes = faster encode + smaller size
+    const keyFrameInterval = settings.contentType === 'screen' ? 10 : 5;
 
-    const buildVideoOpts = (accel) => ({
+    const videoOptions = {
       codec: 'avc',
       quality: new Quality({
-        bitrate: targetVideoBps,
+        bitrate: hw.bitrate,
         bitrateMode: 'variable'
       }),
-      hardwareAcceleration: accel,
+      hardwareAcceleration: hw.hardwareAcceleration,
       forceTranscode: true,
+      keyFrameInterval,
       ...(outHeight ? { height: outHeight } : {}),
       ...(outFps ? { frameRate: outFps } : {})
-    });
+    };
 
-    const audioOpts =
-      settings.audioCodec === 'copy'
-        ? undefined
-        : {
-            codec: 'aac',
-            quality: new Quality({
-              bitrate: Math.max(48, Number(settings.audioBitrate) || 96) * 1000,
-              bitrateMode: 'constant'
-            }),
-            ...(settings.audioChannels === 'mono'
-              ? { numberOfChannels: 1 }
-              : settings.audioChannels === 'stereo'
-                ? { numberOfChannels: 2 }
-                : {})
-          };
+    // Fast path: Copy AAC audio directly on MP4 (zero CPU overhead, 100% original clarity!)
+    const sourceAudioCodec = audioTrack?.codec || '';
+    const shouldCopyAudio =
+      !audioTrack ||
+      settings.audioCodec === 'copy' ||
+      (outExt === 'mp4' && sourceAudioCodec === 'aac');
 
-    let conversion = await Conversion.init({
+    const audioOptions = shouldCopyAudio
+      ? undefined
+      : {
+          codec: 'aac',
+          quality: new Quality({
+            bitrate: Math.max(48, Number(settings.audioBitrate) || 96) * 1000,
+            bitrateMode: 'constant'
+          }),
+          ...(settings.audioChannels === 'mono'
+            ? { numberOfChannels: 1 }
+            : settings.audioChannels === 'stereo'
+              ? { numberOfChannels: 2 }
+              : {})
+        };
+
+    const conversion = await initConversionSafely({
       input,
-      output,
-      tracks: 'primary',
-      video: buildVideoOpts('prefer-hardware'),
-      ...(audioOpts ? { audio: audioOpts } : {}),
-      showWarnings: false
+      createOutput,
+      videoOptions,
+      audioOptions
     });
-
-    // If hardware encoder rejected a parameter, retry with automatic selection
-    if (!conversion.isValid) {
-      conversion = await Conversion.init({
-        input,
-        output,
-        tracks: 'primary',
-        video: buildVideoOpts('no-preference'),
-        ...(audioOpts ? { audio: audioOpts } : {}),
-        showWarnings: false
-      });
-    }
-
-    // If audio track was dropped or invalid (e.g. missing AAC encoder), keep original audio via copy
-    const audioDropped =
-      audioOpts &&
-      Array.isArray(conversion.discardedTracks) &&
-      conversion.discardedTracks.some(
-        (d) => d.track?.type === 'audio' && d.reason === 'no_encodable_target_codec'
-      );
-
-    if ((!conversion.isValid || audioDropped) && audioOpts) {
-      conversion = await Conversion.init({
-        input,
-        output,
-        tracks: 'primary',
-        video: buildVideoOpts('no-preference'),
-        showWarnings: false
-      });
-    }
-
-    if (!conversion.isValid) {
-      throw new Error('WEBCODECS_UNSUPPORTED');
-    }
 
     activeConversion = conversion;
     const startedAt = performance.now();
@@ -232,11 +337,11 @@ async function compressWithWebCodecs({
       const remainingSec =
         duration > 0 && speed > 0.05 ? Math.max(0, (duration - processedTime) / speed) : 0;
 
-      const parts = [`${pct}%`];
+      const parts = [`${hw.engineLabel}`, `${pct}%`];
       if (duration > 0 && processedTime > 0) {
         parts.push(`${formatDuration(processedTime)} / ${formatDuration(duration)}`);
       }
-      if (speed >= 0.1) {
+      if (speed >= 0.05) {
         parts.push(`${speed.toFixed(1)}× speed`);
       }
       if (remainingSec > 1) {
@@ -246,7 +351,9 @@ async function compressWithWebCodecs({
       onProgress?.(pct, parts.join(' · '));
     };
 
-    onStatus?.('Compressing with hardware acceleration…');
+    onStatus?.(
+      `${hw.engineLabel === 'GPU' ? 'Hardware GPU' : 'Fast browser'} compression started · keep this tab active for top speed`
+    );
     await conversion.execute();
     activeConversion = null;
 
@@ -272,7 +379,7 @@ async function compressWithWebCodecs({
         filename: finalFilename,
         size: writtenSize,
         savedDirectly: true,
-        engine: 'hardware'
+        engine: hw.engineLabel
       };
     }
 
@@ -288,7 +395,7 @@ async function compressWithWebCodecs({
       filename: finalFilename,
       size: blob.size,
       savedDirectly: false,
-      engine: 'hardware'
+      engine: hw.engineLabel
     };
   } catch (err) {
     activeConversion = null;
@@ -303,14 +410,13 @@ async function compressWithWebCodecs({
 
 /**
  * Fallback engine: Single-thread FFmpeg WASM with zero-copy WORKERFS mount.
- * Deliberately avoids @ffmpeg/core-mt because multi-threaded pthreads deadlock
- * on Chromium (ffmpeg.wasm issue #597).
+ * Only used for formats WebCodecs cannot decode (e.g. legacy AVI/WMV).
  */
 async function ensureSingleThreadFfmpeg(onStatus) {
   if (ffmpegInstance && ffmpegInstance.loaded) return ffmpegInstance;
 
   const ffmpeg = new FFmpeg();
-  onStatus?.('Loading compatible encoder…');
+  onStatus?.('Loading compatibility encoder (slower fallback)…');
   await ffmpeg.load({
     coreURL: await toBlobURL(`${CORE_CDN_ST}/ffmpeg-core.js`, 'text/javascript'),
     wasmURL: await toBlobURL(`${CORE_CDN_ST}/ffmpeg-core.wasm`, 'application/wasm')
@@ -374,6 +480,7 @@ async function compressWithFfmpegFallback({
           ? Math.max(1, Math.min(99, Math.round((secs / durationHint) * 100)))
           : 5;
       const note = [
+        'CPU Fallback',
         `${pct}%`,
         durationHint > 0 ? `${formatDuration(secs)} / ${formatDuration(durationHint)}` : formatDuration(secs),
         speedTxt ? `${speedTxt} speed` : ''
@@ -399,12 +506,11 @@ async function compressWithFfmpegFallback({
     mounted = true;
 
     ffmpeg.on('log', logHandler);
-    onStatus?.('Compressing (software fallback)…');
+    onStatus?.('Compressing (CPU compatibility mode)…');
 
     const baseArgs = buildFfmpegArgs(inputPath, safeOutFs, safeSettings).filter(
       (a) => a !== '-hide_banner'
     );
-    // Force -threads 1 so single-thread WASM never stalls on Chromium
     const args = ['-threads', '1', ...baseArgs];
 
     const exitCode = await ffmpeg.exec(args);
@@ -431,7 +537,7 @@ async function compressWithFfmpegFallback({
       filename: outputName,
       size: blob.size,
       savedDirectly: false,
-      engine: 'software'
+      engine: 'CPU'
     };
   } finally {
     try { ffmpeg.off('log', logHandler); } catch { /* ignore */ }
@@ -455,8 +561,8 @@ export async function compressFileInBrowser(options) {
       if (activeCancelFlag || err?.message === 'CANCELLED' || err?.name === 'ConversionCanceledError') {
         throw new Error('CANCELLED');
       }
-      // Fall back cleanly to single-thread FFmpeg for unsupported codecs/containers (AVI, WMV, etc.)
-      options.onStatus?.('Switching to compatibility mode…');
+      console.warn('[CrispPress] Hardware WebCodecs fallback:', err);
+      options.onStatus?.('Switching to compatibility mode (CPU)…');
       return await compressWithFfmpegFallback(options);
     }
   }
