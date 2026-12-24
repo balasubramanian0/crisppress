@@ -52,13 +52,13 @@ export function getLoadedEncoderMode() {
 export async function compressFileInBrowser({
   file,
   settings,
+  customOutputName,
   onProgress,
   onLog,
   onStatus
 }) {
   const ffmpeg = await ensureBrowserFfmpeg(onStatus);
 
-  // Force browser-safe encoder when GPU/x265 isn't compiled into standard WASM build
   const safeSettings = {
     ...settings,
     encoder: 'libx264'
@@ -67,7 +67,7 @@ export async function compressFileInBrowser({
   const extIdx = file.name.lastIndexOf('.');
   const inExt = extIdx > 0 ? file.name.slice(extIdx) : '.mp4';
   const inputName = `cp_in_${Date.now()}${inExt}`;
-  const outputName = buildOutputFilename(file.name, safeSettings);
+  const outputName = buildOutputFilename(file.name, safeSettings, customOutputName);
   const safeOutFs = `cp_out_${Date.now()}.${safeSettings.container === 'mkv' ? 'mkv' : 'mp4'}`;
 
   const progressHandler = ({ progress }) => {

@@ -3,7 +3,6 @@ import {
   AUDIO_BITRATES,
   DEFAULT_SETTINGS,
   ENCODERS,
-  FILENAME_PATTERNS,
   FPS_OPTIONS,
   PRESETS,
   RESOLUTION_OPTIONS,
@@ -14,22 +13,13 @@ import {
 } from './data/presets.js';
 import { estimateOutput } from './utils/estimator.js';
 import {
-  buildFfmpegCommandString,
-  buildHandBrakeCommandString,
-  generateBashScript,
-  generateBatLauncher,
-  generatePowerShellScript,
-  generateWatchFolderScript
-} from './utils/commands.js';
-import {
   buildOutputFilename,
   escapeHtml,
   formatBytes,
   formatDuration,
-  formatEta,
+  stripExtension,
   uid
 } from './utils/format.js';
-import { createTranslator } from './services/i18n.js';
 import { probeLocalVideo } from './services/videoProbe.js';
 import {
   abortBrowserCompression,
@@ -38,7 +28,7 @@ import {
   saveBlobToDestination
 } from './services/browserCompressor.js';
 
-const STORAGE_KEY = 'crisppress.prefs.v1';
+const STORAGE_KEY = 'crisppress.prefs.v2';
 
 const ICONS = {
   upload: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
@@ -47,11 +37,10 @@ const ICONS = {
   folder: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`,
   play: `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`,
   stop: `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>`,
-  terminal: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
   sliders: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`,
   trash: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`,
   download: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
-  copy: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+  edit: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`,
   close: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`
 };
 
@@ -68,37 +57,26 @@ function loadPrefs() {
 const savedPrefs = loadPrefs();
 
 const state = {
-  tab: 'studio',
-  lang: savedPrefs.lang || 'en',
-  cliView: 'ffmpeg',
   masterLocked: savedPrefs.masterLocked ?? true,
   outputPath: savedPrefs.outputPath || 'D:\\Compressed Classes',
   directoryHandle: null,
   directoryName: '',
   settings: {
     ...DEFAULT_SETTINGS,
-    ...(savedPrefs.settings || {})
+    ...(savedPrefs.settings || {}),
+    encoder: 'libx264'
   },
   queue: [],
   isEncoding: false,
   cancelRequested: false,
-  overrideModalId: null,
-  calc: {
-    sizeGb: 2.5,
-    minutes: 90,
-    contentType: 'screen'
-  },
-  turboPreview: 'ps1'
+  overrideModalId: null
 };
-
-let t = createTranslator(state.lang);
 
 function persistPrefs() {
   try {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
-        lang: state.lang,
         masterLocked: state.masterLocked,
         outputPath: state.outputPath,
         settings: state.settings
@@ -112,6 +90,10 @@ function persistPrefs() {
 function getEffectiveSettings(item) {
   if (state.masterLocked || !item.override) return state.settings;
   return { ...state.settings, ...item.override };
+}
+
+function getItemOutputName(item) {
+  return buildOutputFilename(item.name, getEffectiveSettings(item), item.customOutputName);
 }
 
 function toast(message, kind = 'info') {
@@ -133,58 +115,25 @@ function toast(message, kind = 'info') {
   }, 3200);
 }
 
-function downloadTextFile(filename, content, mime = 'text/plain;charset=utf-8') {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-}
-
-async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast(t('copied'), 'success');
-  } catch {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    ta.remove();
-    toast(t('copied'), 'success');
-  }
-}
-
 function computeTotals() {
   let totalIn = 0;
   let totalEst = 0;
-  let totalTurboSec = 0;
   let doneCount = 0;
   let realFiles = 0;
-  let hasLarge = false;
 
   for (const item of state.queue) {
     const eff = getEffectiveSettings(item);
     const est = estimateOutput(item, eff);
     totalIn += item.size;
     totalEst += item.status === 'done' && item.actualSize ? item.actualSize : est.estBytes;
-    totalTurboSec += est.estSecondsTurbo;
     if (item.status === 'done') doneCount++;
-    if (!item.isSample && item.file) {
-      realFiles++;
-      if (item.size >= 450 * 1024 * 1024) hasLarge = true;
-    }
+    if (!item.isSample && item.file) realFiles++;
   }
 
   const savedBytes = Math.max(0, totalIn - totalEst);
   const savedPct = totalIn > 0 ? Math.round((savedBytes / totalIn) * 100) : 0;
 
-  return { totalIn, totalEst, savedBytes, savedPct, totalTurboSec, doneCount, realFiles, hasLarge };
+  return { totalIn, totalEst, savedBytes, savedPct, doneCount, realFiles };
 }
 
 function renderHeader() {
@@ -201,21 +150,12 @@ function renderHeader() {
           </svg>
           <div class="brand-text">
             <span class="brand-name">CrispPress</span>
-            <span class="brand-tag">${escapeHtml(t('brandTag'))}</span>
+            <span class="brand-tag">Bulk Video Compressor</span>
           </div>
         </div>
 
-        <nav class="nav-segmented" aria-label="Primary navigation">
-          <button id="nav-studio" class="nav-tab ${state.tab === 'studio' ? 'active' : ''}" data-action="switch-tab" data-tab="studio">${escapeHtml(t('navStudio'))}</button>
-          <button id="nav-turbo" class="nav-tab ${state.tab === 'turbo' ? 'active' : ''}" data-action="switch-tab" data-tab="turbo">${escapeHtml(t('navTurbo'))}</button>
-          <button id="nav-guide" class="nav-tab ${state.tab === 'guide' ? 'active' : ''}" data-action="switch-tab" data-tab="guide">${escapeHtml(t('navGuide'))}</button>
-        </nav>
-
-        <div class="topbar-actions">
-          <div class="lang-toggle" role="group" aria-label="Language">
-            <button id="lang-en" class="lang-btn ${state.lang === 'en' ? 'active' : ''}" data-action="set-lang" data-lang="en">EN</button>
-            <button id="lang-ta" class="lang-btn ${state.lang === 'ta' ? 'active' : ''}" data-action="set-lang" data-lang="ta">தமிழ்</button>
-          </div>
+        <div class="topbar-right-note">
+          <span class="local-badge">Processed locally · Nothing uploaded</span>
         </div>
       </div>
     </header>
@@ -224,34 +164,27 @@ function renderHeader() {
 
 function renderInspector() {
   const s = state.settings;
-  const rfInfo = describeRf(s.rf, s.encoder);
-  const currentEnc = ENCODERS.find((e) => e.id === s.encoder) || ENCODERS[0];
-  const sampleFile = state.queue[0]?.name || 'Class_Recording_01.mp4';
-  const cliCmd =
-    state.cliView === 'handbrake'
-      ? buildHandBrakeCommandString(sampleFile, s, state.outputPath || 'output')
-      : buildFfmpegCommandString(sampleFile, s, state.outputPath || 'output');
+  const rfInfo = describeRf(s.rf);
 
   return `
     <aside class="inspector" aria-label="Master encoding settings">
       <div class="inspector-head">
-        <h2>${escapeHtml(t('inspectorTitle'))}</h2>
-        <span class="inspector-profile-badge">RF ${s.rf} · ${escapeHtml(currentEnc.short)}</span>
+        <h2>Master Profile</h2>
+        <span class="inspector-profile-badge">RF ${s.rf} · H.264</span>
       </div>
 
       <div class="insp-group">
-        <div class="insp-label"><span>${escapeHtml(t('presetLabel'))}</span></div>
+        <div class="insp-label"><span>Preset Library</span></div>
         <div class="preset-grid">
           ${PRESETS.map((p) => {
             const active = s.presetId === p.id;
-            const desc = state.lang === 'ta' ? p.descriptionTa : p.description;
             return `
               <button type="button" id="preset-${p.id}" class="preset-card ${active ? 'active' : ''}" data-action="apply-preset" data-preset="${p.id}">
                 <div class="preset-card-top">
                   <span class="preset-name">${escapeHtml(p.name)}</span>
                   <span class="preset-tag ${p.badgeType}">${escapeHtml(p.tag)}</span>
                 </div>
-                <div class="preset-desc">${escapeHtml(desc)}</div>
+                <div class="preset-desc">${escapeHtml(p.description)}</div>
               </button>
             `;
           }).join('')}
@@ -259,31 +192,31 @@ function renderInspector() {
       </div>
 
       <div class="insp-group">
-        <div class="insp-label"><span>${escapeHtml(t('contentTypeLabel'))}</span></div>
+        <div class="insp-label"><span>Source Type</span></div>
         <div class="segmented-2">
-          <button type="button" id="type-screen" class="seg-btn ${s.contentType === 'screen' ? 'active' : ''}" data-action="set-content-type" data-value="screen">${escapeHtml(t('screenRec'))}</button>
-          <button type="button" id="type-camera" class="seg-btn ${s.contentType === 'camera' ? 'active' : ''}" data-action="set-content-type" data-value="camera">${escapeHtml(t('cameraRec'))}</button>
+          <button type="button" id="type-screen" class="seg-btn ${s.contentType === 'screen' ? 'active' : ''}" data-action="set-content-type" data-value="screen">Screen / Class</button>
+          <button type="button" id="type-camera" class="seg-btn ${s.contentType === 'camera' ? 'active' : ''}" data-action="set-content-type" data-value="camera">Camera / Live</button>
         </div>
       </div>
 
       <div class="insp-group">
-        <div class="insp-label"><span>${escapeHtml(t('videoSection'))}</span></div>
+        <div class="insp-label"><span>Video Quality</span></div>
 
         <div class="field">
-          <label for="encoder-select">${escapeHtml(t('encoderLabel'))}</label>
+          <label for="encoder-select">Video Encoder</label>
           <select id="encoder-select" class="select" data-setting="encoder">
             ${ENCODERS.map(
               (e) => `<option value="${e.id}" ${s.encoder === e.id ? 'selected' : ''}>${escapeHtml(e.label)}</option>`
             ).join('')}
           </select>
-          <div class="field-hint">${escapeHtml(currentEnc.note)}</div>
+          <div class="field-hint">${escapeHtml(ENCODERS[0].note)}</div>
         </div>
 
         <div class="field">
           <div class="rf-header">
-            <label for="rf-slider" style="margin:0;">${escapeHtml(t('qualityLabel'))}</label>
+            <label for="rf-slider" style="margin:0;">Constant Quality (RF)</label>
             <div>
-              <span class="rf-badge">${escapeHtml(state.lang === 'ta' ? rfInfo.labelTa : rfInfo.label)}</span>
+              <span class="rf-badge">${escapeHtml(rfInfo.label)}</span>
               &nbsp;<span class="rf-number" id="rf-value">${s.rf}</span>
             </div>
           </div>
@@ -295,12 +228,12 @@ function renderInspector() {
             <span>30</span>
             <span>36 Smallest</span>
           </div>
-          <div class="field-hint">${escapeHtml(t('rfHelp'))}</div>
+          <div class="field-hint">Lower = sharper &amp; larger · Higher = smaller. RF 25 is ideal for class recordings.</div>
         </div>
 
         <div class="field-row">
           <div class="field">
-            <label for="speed-select">${escapeHtml(t('speedLabel'))}</label>
+            <label for="speed-select">Speed Preset</label>
             <select id="speed-select" class="select" data-setting="speedPreset">
               ${SPEED_PRESETS.map(
                 (sp) => `<option value="${sp.id}" ${s.speedPreset === sp.id ? 'selected' : ''}>${escapeHtml(sp.label)}</option>`
@@ -308,8 +241,8 @@ function renderInspector() {
             </select>
           </div>
           <div class="field">
-            <label for="tune-select">${escapeHtml(t('tuneLabel'))}</label>
-            <select id="tune-select" class="select" data-setting="tune" ${s.encoder !== 'libx264' ? 'disabled' : ''}>
+            <label for="tune-select">Tune</label>
+            <select id="tune-select" class="select" data-setting="tune">
               ${TUNE_OPTIONS.map(
                 (tn) => `<option value="${tn.id}" ${s.tune === tn.id ? 'selected' : ''}>${escapeHtml(tn.label)}</option>`
               ).join('')}
@@ -319,7 +252,7 @@ function renderInspector() {
 
         <div class="field-row">
           <div class="field">
-            <label for="res-select">${escapeHtml(t('resLabel'))}</label>
+            <label for="res-select">Max Resolution</label>
             <select id="res-select" class="select" data-setting="resolution">
               ${RESOLUTION_OPTIONS.map(
                 (r) => `<option value="${r.id}" ${s.resolution === r.id ? 'selected' : ''}>${escapeHtml(r.label)}</option>`
@@ -327,7 +260,7 @@ function renderInspector() {
             </select>
           </div>
           <div class="field">
-            <label for="fps-select">${escapeHtml(t('fpsLabel'))}</label>
+            <label for="fps-select">Frame Rate</label>
             <select id="fps-select" class="select" data-setting="fps">
               ${FPS_OPTIONS.map(
                 (f) => `<option value="${f.id}" ${s.fps === f.id ? 'selected' : ''}>${escapeHtml(f.label)}</option>`
@@ -337,26 +270,26 @@ function renderInspector() {
         </div>
 
         <div class="field">
-          <label for="container-select">${escapeHtml(t('containerLabel'))}</label>
+          <label for="container-select">Format</label>
           <select id="container-select" class="select" data-setting="container">
-            <option value="mp4" ${s.container === 'mp4' ? 'selected' : ''}>MP4 (+faststart for instant seek)</option>
-            <option value="mkv" ${s.container === 'mkv' ? 'selected' : ''}>MKV (Matroska Archive)</option>
+            <option value="mp4" ${s.container === 'mp4' ? 'selected' : ''}>MP4 (Best compatibility)</option>
+            <option value="mkv" ${s.container === 'mkv' ? 'selected' : ''}>MKV</option>
           </select>
         </div>
       </div>
 
       <div class="insp-group">
-        <div class="insp-label"><span>${escapeHtml(t('audioSection'))}</span></div>
+        <div class="insp-label"><span>Audio</span></div>
         <div class="field-row">
           <div class="field">
-            <label for="audio-codec">${escapeHtml(t('audioCodecLabel'))}</label>
+            <label for="audio-codec">Codec</label>
             <select id="audio-codec" class="select" data-setting="audioCodec">
               <option value="aac" ${s.audioCodec === 'aac' ? 'selected' : ''}>AAC</option>
               <option value="copy" ${s.audioCodec === 'copy' ? 'selected' : ''}>Copy (Original)</option>
             </select>
           </div>
           <div class="field">
-            <label for="audio-bitrate">${escapeHtml(t('audioBitrateLabel'))}</label>
+            <label for="audio-bitrate">Bitrate</label>
             <select id="audio-bitrate" class="select" data-setting="audioBitrate" ${s.audioCodec === 'copy' ? 'disabled' : ''}>
               ${AUDIO_BITRATES.map(
                 (b) => `<option value="${b}" ${Number(s.audioBitrate) === b ? 'selected' : ''}>${b} kbps</option>`
@@ -365,55 +298,22 @@ function renderInspector() {
           </div>
         </div>
         <div class="field">
-          <label for="audio-channels">${escapeHtml(t('audioChannelLabel'))}</label>
+          <label for="audio-channels">Channels</label>
           <select id="audio-channels" class="select" data-setting="audioChannels" ${s.audioCodec === 'copy' ? 'disabled' : ''}>
             <option value="mono" ${s.audioChannels === 'mono' ? 'selected' : ''}>Mono (Best for Voice / Classes)</option>
-            <option value="stereo" ${s.audioChannels === 'stereo' ? 'selected' : ''}>Stereo (Music / Dual audio)</option>
+            <option value="stereo" ${s.audioChannels === 'stereo' ? 'selected' : ''}>Stereo</option>
             <option value="source" ${s.audioChannels === 'source' ? 'selected' : ''}>Same as Source</option>
           </select>
         </div>
       </div>
 
       <div class="insp-group">
-        <div class="insp-label"><span>${escapeHtml(t('bgSection'))}</span></div>
-        <div class="field">
-          <label for="priority-select">${escapeHtml(t('priorityLabel'))}</label>
-          <select id="priority-select" class="select" data-setting="priority">
-            <option value="AboveNormal" ${s.priority === 'AboveNormal' ? 'selected' : ''}>Above Normal (Recommended · Smooth PC)</option>
-            <option value="High" ${s.priority === 'High' ? 'selected' : ''}>High (Maximum Background Speed)</option>
-            <option value="Normal" ${s.priority === 'Normal' ? 'selected' : ''}>Normal</option>
-          </select>
-        </div>
         <div class="toggle-line">
-          <span>${escapeHtml(t('preventSleepLabel'))}</span>
+          <span>Keep screen awake while compressing</span>
           <label class="switch">
             <input type="checkbox" id="toggle-sleep" data-setting-bool="preventSleep" ${s.preventSleep ? 'checked' : ''} />
             <span class="switch-track"></span>
           </label>
-        </div>
-        <div class="toggle-line">
-          <span>${escapeHtml(t('noEcoLabel'))}</span>
-          <label class="switch">
-            <input type="checkbox" id="toggle-eco" data-setting-bool="noEcoQoS" ${s.noEcoQoS ? 'checked' : ''} />
-            <span class="switch-track"></span>
-          </label>
-        </div>
-      </div>
-
-      <div class="insp-group">
-        <div class="insp-label">
-          <span>${escapeHtml(t('cmdPreviewLabel'))}</span>
-          <button type="button" class="btn btn-ghost btn-sm" style="padding:3px 7px;font-size:11px;" data-action="copy-cli">${ICONS.copy} ${escapeHtml(t('copyBtn'))}</button>
-        </div>
-        <div class="code-box">
-          <div class="code-head">
-            <div style="display:flex;gap:6px;">
-              <button type="button" class="lang-btn ${state.cliView === 'ffmpeg' ? 'active' : ''}" data-action="set-cli-view" data-view="ffmpeg">FFmpeg</button>
-              <button type="button" class="lang-btn ${state.cliView === 'handbrake' ? 'active' : ''}" data-action="set-cli-view" data-view="handbrake">HandBrakeCLI</button>
-            </div>
-            <span class="mono" style="font-size:10px;color:var(--text-muted);">${escapeHtml(buildOutputFilename(sampleFile, s))}</span>
-          </div>
-          <pre class="code-pre" id="cli-preview-text">${escapeHtml(cliCmd)}</pre>
         </div>
       </div>
     </aside>
@@ -423,15 +323,16 @@ function renderInspector() {
 function renderQueueItem(item) {
   const eff = getEffectiveSettings(item);
   const est = estimateOutput(item, eff);
-  const encObj = ENCODERS.find((e) => e.id === eff.encoder) || ENCODERS[0];
   const hasOverride = !state.masterLocked && !!item.override;
+  const outputFilename = getItemOutputName(item);
+  const isRenamed = outputFilename !== buildOutputFilename(item.name, eff);
   const displayOutSize = item.status === 'done' && item.actualSize ? item.actualSize : est.estBytes;
   const savedPct = Math.max(0, Math.round((1 - displayOutSize / Math.max(1, item.size)) * 100));
 
   const statusLabels = {
     queued: 'Queued',
     encoding: `${item.progress || 0}%`,
-    done: 'Compressed',
+    done: 'Done',
     error: 'Failed'
   };
 
@@ -443,8 +344,9 @@ function renderQueueItem(item) {
 
       <div class="item-main">
         <div class="item-top">
-          <span class="item-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
-          ${item.isSample ? `<span class="mini-tag">${escapeHtml(t('sampleBadge'))}</span>` : ''}
+          <span class="item-name" title="${escapeHtml(item.name)}">${escapeHtml(outputFilename)}</span>
+          ${isRenamed ? `<span class="mini-tag">Renamed</span>` : ''}
+          ${item.isSample ? `<span class="mini-tag">Sample</span>` : ''}
           ${hasOverride ? `<span class="mini-tag amber">Custom · RF ${eff.rf}</span>` : ''}
           <span class="status-pill status-${item.status}">${escapeHtml(statusLabels[item.status] || 'Queued')}</span>
         </div>
@@ -456,7 +358,7 @@ function renderQueueItem(item) {
             ${formatBytes(item.size)} → <strong style="color:var(--text-primary);">${item.status === 'done' ? '' : '~'}${formatBytes(displayOutSize)}</strong>
           </span>
           <span class="save-tag">-${savedPct}%</span>
-          <span class="mono" style="font-size:11px;color:var(--text-muted);">${escapeHtml(encObj.short)} · RF ${eff.rf} · ${eff.resolution}</span>
+          <span class="mono" style="font-size:11px;color:var(--text-muted);">H.264 · RF ${eff.rf} · ${eff.resolution}</span>
         </div>
 
         ${
@@ -475,26 +377,25 @@ function renderQueueItem(item) {
       <div class="item-controls">
         ${
           item.resultBlob
-            ? `<button type="button" class="icon-btn" title="Download compressed video" data-action="download-item" data-id="${item.id}">${ICONS.download}</button>`
+            ? `<button type="button" class="icon-btn" title="Save compressed video" data-action="download-item" data-id="${item.id}">${ICONS.download}</button>`
             : ''
         }
-        <button type="button" class="icon-btn" title="${state.masterLocked ? 'Unlock Master Lock to customize this video' : 'Customize this video'}" data-action="open-override" data-id="${item.id}">${ICONS.sliders}</button>
-        <button type="button" class="icon-btn danger" title="Remove from queue" data-action="remove-item" data-id="${item.id}" ${item.status === 'encoding' ? 'disabled' : ''}>${ICONS.trash}</button>
+        <button type="button" class="icon-btn" title="Rename output or customize settings" data-action="open-override" data-id="${item.id}" ${item.status === 'encoding' ? 'disabled' : ''}>${ICONS.edit}</button>
+        <button type="button" class="icon-btn danger" title="Remove video" data-action="remove-item" data-id="${item.id}" ${item.status === 'encoding' ? 'disabled' : ''}>${ICONS.trash}</button>
       </div>
     </div>
   `;
 }
 
-function renderStudioView() {
+function renderMainView() {
   const totals = computeTotals();
-  const showLargeAdvice = totals.hasLarge || state.settings.encoder !== 'libx264';
 
   return `
     <div class="studio-grid">
       <main>
         <section class="hero-compact">
-          <h1>${escapeHtml(t('heroTitle'))}</h1>
-          <p>${escapeHtml(t('heroSub'))}</p>
+          <h1>Shrink class recordings without losing clarity.</h1>
+          <p>Add your videos, pick one profile for the entire batch, choose where to save, and click Compress.</p>
         </section>
 
         <div id="dropzone" class="dropzone" role="button" tabindex="0" aria-label="Add videos">
@@ -502,13 +403,13 @@ function renderStudioView() {
           <div class="dropzone-left">
             <div class="drop-icon">${ICONS.upload}</div>
             <div>
-              <div class="drop-title">${escapeHtml(t('dropTitle'))}</div>
-              <div class="drop-sub">${escapeHtml(t('dropSub'))}</div>
+              <div class="drop-title">Drop videos or click to add</div>
+              <div class="drop-sub">Supports MP4, MKV, MOV, AVI, WebM · Keeps original filename by default</div>
             </div>
           </div>
           <div class="drop-buttons">
-            <button type="button" id="btn-add-videos" class="btn btn-primary btn-sm" data-action="pick-files">${escapeHtml(t('addVideos'))}</button>
-            <button type="button" id="btn-load-samples" class="btn btn-secondary btn-sm" data-action="load-samples">${escapeHtml(t('loadSamples'))}</button>
+            <button type="button" id="btn-add-videos" class="btn btn-primary btn-sm" data-action="pick-files">Add Videos</button>
+            <button type="button" id="btn-load-samples" class="btn btn-secondary btn-sm" data-action="load-samples">Load Samples</button>
           </div>
         </div>
 
@@ -517,13 +418,13 @@ function renderStudioView() {
             <div class="lock-icon">${state.masterLocked ? ICONS.lock : ICONS.unlock}</div>
             <div>
               <div class="lock-title-row">
-                <span class="lock-title">${escapeHtml(t('masterLockTitle'))}</span>
-                <span class="lock-state-tag">${escapeHtml(state.masterLocked ? t('masterLockOn') : t('masterLockOff'))}</span>
+                <span class="lock-title">Master Profile Lock</span>
+                <span class="lock-state-tag">${state.masterLocked ? 'Constant for ALL videos' : 'Per-video custom allowed'}</span>
               </div>
-              <div class="lock-desc">${escapeHtml(t('masterLockDesc'))}</div>
+              <div class="lock-desc">Applies the exact same quality, resolution, and audio to every video in your queue.</div>
             </div>
           </div>
-          <label class="switch" title="${escapeHtml(t('masterLockTitle'))}">
+          <label class="switch" title="Master Profile Lock">
             <input id="master-lock-toggle" type="checkbox" ${state.masterLocked ? 'checked' : ''} />
             <span class="switch-track"></span>
           </label>
@@ -548,32 +449,14 @@ function renderStudioView() {
           </div>
         </div>
 
-        ${
-          showLargeAdvice
-            ? `
-          <div class="advice-note">
-            <div>
-              ${
-                totals.hasLarge
-                  ? `<strong>Large 2–3 GB file detected:</strong> Browser compression works great for clips under ~400 MB, while <strong>Turbo Engine</strong> runs at 100% native CPU/GPU speed even when minimized (no Windows EcoQoS slowdown) and writes directly to your Save As folder.`
-                  : `<strong>Hardware / H.265 encoder selected:</strong> For <code>${escapeHtml(state.settings.encoder)}</code>, use <strong>Export Turbo Script</strong> for blazing-fast native encoding. Browser mode automatically uses universal <code>H.264 (x264)</code>.`
-              }
-            </div>
-            <button type="button" class="btn btn-secondary btn-sm" data-action="switch-tab" data-tab="turbo">Open Turbo Engine</button>
-          </div>
-        `
-            : ''
-        }
-
         <section class="queue-section" aria-label="Compression queue">
           <div class="queue-header">
             <div class="queue-title">
-              Batch Queue <span class="count-chip">${state.queue.length}</span>
-              ${totals.totalTurboSec > 0 ? `<span style="font-size:11.5px;color:var(--text-muted);font-weight:400;">Turbo est. ~${formatEta(totals.totalTurboSec)}</span>` : ''}
+              Queued Videos <span class="count-chip">${state.queue.length}</span>
             </div>
             <div class="queue-actions">
-              ${totals.doneCount > 0 ? `<button type="button" class="btn btn-ghost btn-sm" data-action="clear-done">${escapeHtml(t('clearDone'))}</button>` : ''}
-              ${state.queue.length > 0 ? `<button type="button" class="btn btn-ghost btn-sm" data-action="clear-all" ${state.isEncoding ? 'disabled' : ''}>${escapeHtml(t('clearAll'))}</button>` : ''}
+              ${totals.doneCount > 0 ? `<button type="button" class="btn btn-ghost btn-sm" data-action="clear-done">Clear Done</button>` : ''}
+              ${state.queue.length > 0 ? `<button type="button" class="btn btn-ghost btn-sm" data-action="clear-all" ${state.isEncoding ? 'disabled' : ''}>Clear Queue</button>` : ''}
             </div>
           </div>
 
@@ -581,11 +464,10 @@ function renderStudioView() {
             state.queue.length === 0
               ? `
             <div class="queue-empty">
-              <div class="queue-empty-title">${escapeHtml(t('queueEmpty'))}</div>
-              <div class="queue-empty-sub">${escapeHtml(t('queueEmptySub'))}</div>
+              <div class="queue-empty-title">No videos added yet</div>
+              <div class="queue-empty-sub">Click Add Videos above to select your recordings. Every file keeps its original name automatically — click the edit icon on any row if you want to rename it.</div>
               <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
-                <button type="button" class="btn btn-primary btn-sm" data-action="pick-files">${escapeHtml(t('addVideos'))}</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-action="load-samples">${escapeHtml(t('loadSamples'))}</button>
+                <button type="button" class="btn btn-primary btn-sm" data-action="pick-files">Add Videos</button>
               </div>
             </div>
           `
@@ -599,297 +481,19 @@ function renderStudioView() {
   `;
 }
 
-function renderTurboView() {
-  const psScript = generatePowerShellScript({
-    files: state.queue,
-    settings: state.settings,
-    outputPath: state.outputPath,
-    locked: state.masterLocked
-  });
-  const watchScript = generateWatchFolderScript({
-    settings: state.settings,
-    outputPath: state.outputPath
-  });
-  const bashScript = generateBashScript({
-    files: state.queue,
-    settings: state.settings,
-    outputPath: state.outputPath
-  });
-
-  const previewMap = {
-    ps1: { label: 'crisppress-batch.ps1', code: psScript },
-    watch: { label: 'crisppress-watch.ps1', code: watchScript },
-    sh: { label: 'crisppress-batch.sh', code: bashScript }
-  };
-  const currentPreview = previewMap[state.turboPreview] || previewMap.ps1;
-
-  return `
-    <div class="page-stack">
-      <section class="panel">
-        <h2>Turbo Background Engine — Full Speed Even Minimized</h2>
-        <p class="lead">
-          Browser tabs and Windows 11 Efficiency Mode (EcoQoS) throttle heavy 2–3 GB video encodes whenever you switch windows.
-          Run your exact locked CrispPress queue locally via native FFmpeg at <strong>${escapeHtml(state.settings.priority)}</strong> priority — zero slowdown, hardware GPU support, and direct saving to <code>${escapeHtml(state.outputPath)}</code>.
-        </p>
-
-        <div class="three-col">
-          <div class="step-card">
-            <div class="step-num">STEP 01</div>
-            <h3>Install FFmpeg once</h3>
-            <p>On Windows PowerShell or Terminal, run this one-liner (free & official):</p>
-            <div class="code-box">
-              <pre class="code-pre">winget install Gyan.FFmpeg</pre>
-            </div>
-          </div>
-
-          <div class="step-card">
-            <div class="step-num">STEP 02</div>
-            <h3>Download your batch runner</h3>
-            <p>Contains your locked preset (<strong>${escapeHtml(state.settings.encoder)} · RF ${state.settings.rf} · ${escapeHtml(state.settings.resolution)}</strong>), output path, and all ${state.queue.length || 'folder'} queued videos.</p>
-            <button type="button" class="btn btn-primary btn-sm" data-action="download-ps1">${ICONS.download} Download PowerShell Script</button>
-          </div>
-
-          <div class="step-card">
-            <div class="step-num">STEP 03</div>
-            <h3>Run & minimize freely</h3>
-            <p>Double-click <code>Run-CrispPress.bat</code> in the same folder. Minimize the window and continue working — it keeps encoding at full speed with sleep prevention.</p>
-            <button type="button" class="btn btn-secondary btn-sm" data-action="download-bat">${ICONS.download} Download .bat Launcher</button>
-          </div>
-        </div>
-      </section>
-
-      <section class="panel">
-        <h2>All Generated Scripts</h2>
-        <p class="lead">Every script reflects your current Master Profile (${escapeHtml(state.settings.encoder)}, RF ${state.settings.rf}, ${escapeHtml(state.settings.speedPreset)}, ${escapeHtml(state.settings.resolution)}, ${state.settings.audioCodec === 'copy' ? 'Audio Copy' : `AAC ${state.settings.audioBitrate}k ${state.settings.audioChannels}`}) and Save As path.</p>
-
-        <div class="three-col" style="margin-bottom:16px;">
-          <div class="script-card">
-            <div>
-              <h3>Windows Batch (.ps1)</h3>
-              <p>Processes ${state.queue.length ? `your ${state.queue.length} queued file(s)` : 'all videos in a folder'} sequentially at <strong>${escapeHtml(state.settings.priority)}</strong> priority with total GB saved summary.</p>
-            </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-primary btn-sm" data-action="download-ps1">${ICONS.download} .ps1</button>
-              <button type="button" class="btn btn-secondary btn-sm" data-action="download-bat">${ICONS.download} .bat</button>
-            </div>
-          </div>
-
-          <div class="script-card">
-            <div>
-              <h3>Auto-Watch Folder (.ps1)</h3>
-              <p>Runs quietly in the background. Every time Snipping Tool saves a new class recording, it automatically compresses it into your output folder.</p>
-            </div>
-            <button type="button" class="btn btn-secondary btn-sm" data-action="download-watch">${ICONS.download} Download Watch Script</button>
-          </div>
-
-          <div class="script-card">
-            <div>
-              <h3>macOS / Linux (.sh)</h3>
-              <p>Uses <code>caffeinate</code> on macOS to stop sleep while compressing an entire folder of lecture videos.</p>
-            </div>
-            <button type="button" class="btn btn-secondary btn-sm" data-action="download-sh">${ICONS.download} Download .sh Script</button>
-          </div>
-        </div>
-
-        <div class="code-box">
-          <div class="code-head">
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="lang-btn ${state.turboPreview === 'ps1' ? 'active' : ''}" data-action="set-turbo-preview" data-preview="ps1">crisppress-batch.ps1</button>
-              <button type="button" class="lang-btn ${state.turboPreview === 'watch' ? 'active' : ''}" data-action="set-turbo-preview" data-preview="watch">crisppress-watch.ps1</button>
-              <button type="button" class="lang-btn ${state.turboPreview === 'sh' ? 'active' : ''}" data-action="set-turbo-preview" data-preview="sh">crisppress-batch.sh</button>
-            </div>
-            <button type="button" class="btn btn-ghost btn-sm" style="padding:3px 8px;font-size:11px;" data-action="copy-turbo">${ICONS.copy} ${escapeHtml(t('copyBtn'))}</button>
-          </div>
-          <pre class="code-pre" style="max-height:360px;">${escapeHtml(currentPreview.code)}</pre>
-        </div>
-      </section>
-
-      <section class="panel">
-        <h2>Windows 11 Background Slowdown Fix (Even for HandBrake)</h2>
-        <p class="lead">
-          Windows 11 automatically puts minimized apps into <strong>Efficiency Mode (EcoQoS)</strong> and moves threads onto slower E-cores.
-          Run this once in an Administrator Command Prompt if you want to exempt HandBrake or FFmpeg from background throttling:
-        </p>
-        <div class="two-col">
-          <div class="code-box">
-            <div class="code-head">
-              <span>Disable Power Throttling (Full Speed)</span>
-              <button type="button" class="btn btn-ghost btn-sm" style="padding:3px 7px;font-size:11px;" data-action="copy-eco-fix">${ICONS.copy} Copy</button>
-            </div>
-            <pre class="code-pre">powercfg /powerthrottling disable /path "C:\\Program Files\\HandBrake\\HandBrake.exe"</pre>
-          </div>
-          <div class="code-box">
-            <div class="code-head">
-              <span>Undo / Reset Default</span>
-              <button type="button" class="btn btn-ghost btn-sm" style="padding:3px 7px;font-size:11px;" data-action="copy-eco-undo">${ICONS.copy} Copy</button>
-            </div>
-            <pre class="code-pre">powercfg /powerthrottling reset /path "C:\\Program Files\\HandBrake\\HandBrake.exe"</pre>
-          </div>
-        </div>
-        <p class="field-hint" style="margin-top:10px;">Tip: In <strong>Settings → System → Power &amp; battery</strong>, also switch Power Mode to <strong>Best performance</strong> while plugged in.</p>
-      </section>
-    </div>
-  `;
-}
-
-function renderGuideView() {
-  const dummyVideo = {
-    size: state.calc.sizeGb * 1024 ** 3,
-    duration: state.calc.minutes * 60,
-    width: 1920,
-    height: 1080
-  };
-  const comparePresets = PRESETS.slice(0, 4).map((p) => ({
-    preset: p,
-    est: estimateOutput(dummyVideo, { ...DEFAULT_SETTINGS, ...p.settings, contentType: state.calc.contentType })
-  }));
-
-  return `
-    <div class="page-stack">
-      <section class="panel">
-        <h2>Why HandBrake Works Well — And What CrispPress Fixes</h2>
-        <p class="lead">
-          Windows Snipping Tool saves uncompressed/high-bitrate MP4 recordings (often <strong>2–3 GB per 90-minute class</strong>).
-          Because class recordings are mostly static slides, code editors, and voice audio, switching to Constant Quality (<strong>RF 25</strong>) preserves razor-sharp readable text while cutting file sizes by <strong>80–90%</strong>.
-        </p>
-
-        <div class="table-wrap">
-          <table class="cmp-table">
-            <thead>
-              <tr>
-                <th>Feature / Pain Point</th>
-                <th>HandBrake</th>
-                <th>CrispPress</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Bulk Preset Consistency</strong></td>
-                <td class="warn">Must watch presets carefully when adding videos individually; easy to reset settings.</td>
-                <td class="good">Master Profile Lock ON by default — apply exact RF 25 &amp; audio to ALL 10+ videos once.</td>
-              </tr>
-              <tr>
-                <td><strong>Background Encoding Speed</strong></td>
-                <td class="warn">Throttled by Windows 11 Efficiency Mode (EcoQoS) &amp; E-cores when minimized.</td>
-                <td class="good">Launches FFmpeg at AboveNormal / High priority + sleep guard &amp; EcoQoS bypass.</td>
-              </tr>
-              <tr>
-                <td><strong>Screen-Recording Tuning</strong></td>
-                <td>Generic <code>Fast 1080p30</code> tuned for live-action camera footage (128k stereo audio).</td>
-                <td class="good">Includes <code>Lecture Sharp 1080p30</code> (<code>stillimage</code> tune + AAC Mono 96k voice optimization).</td>
-              </tr>
-              <tr>
-                <td><strong>Output Folder (“Save As”)</strong></td>
-                <td>Works, but filename collisions happen easily across bulk runs.</td>
-                <td class="good">Persistent Save As folder + pattern tokens (<code>{name}_compressed</code>, <code>{name}_RF25</code>).</td>
-              </tr>
-              <tr>
-                <td><strong>No-Install Quick Compression</strong></td>
-                <td>Requires desktop install first.</td>
-                <td class="good">Works directly in your browser for clips, plus 1-click Turbo script for huge 2–3 GB queues.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section class="panel">
-        <h2>Interactive Class Recording Size Calculator</h2>
-        <p class="lead">Compare HandBrake’s presets against CrispPress lecture presets for your typical Snipping Tool recording.</p>
-
-        <div class="calc-bar">
-          <div class="field" style="margin:0;">
-            <label for="calc-gb">Original Video Size (GB)</label>
-            <input id="calc-gb" type="number" step="0.1" min="0.2" max="50" class="input mono" value="${state.calc.sizeGb}" />
-          </div>
-          <div class="field" style="margin:0;">
-            <label for="calc-min">Class Duration (Minutes)</label>
-            <input id="calc-min" type="number" step="5" min="5" max="600" class="input mono" value="${state.calc.minutes}" />
-          </div>
-          <div class="field" style="margin:0;">
-            <label for="calc-type">Recording Type</label>
-            <select id="calc-type" class="select">
-              <option value="screen" ${state.calc.contentType === 'screen' ? 'selected' : ''}>Screen Recording / Class Slides</option>
-              <option value="camera" ${state.calc.contentType === 'camera' ? 'selected' : ''}>Camera / Live Video</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="table-wrap">
-          <table class="cmp-table">
-            <thead>
-              <tr>
-                <th>Preset</th>
-                <th>Codec &amp; RF</th>
-                <th>Est. Output</th>
-                <th>Space Saved</th>
-                <th>Turbo Time (Est.)</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${comparePresets
-                .map(
-                  ({ preset, est }) => `
-                <tr>
-                  <td>
-                    <strong>${escapeHtml(preset.name)}</strong>
-                    <div style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(preset.settings.resolution)} · ${preset.settings.fps}fps · AAC ${preset.settings.audioBitrate}k ${preset.settings.audioChannels}</div>
-                  </td>
-                  <td class="mono">${escapeHtml(preset.settings.encoder)} · RF ${preset.settings.rf}</td>
-                  <td class="mono" style="font-weight:600;">~${formatBytes(est.estBytes)}</td>
-                  <td class="good mono">-${est.savedPct}% (${formatBytes(est.savedBytes)})</td>
-                  <td class="mono">~${formatEta(est.estSecondsTurbo)}</td>
-                </tr>
-              `
-                )
-                .join('')}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section class="panel">
-        <h2>Recommended Settings for Rewatching Classes</h2>
-        <div class="three-col">
-          <div class="step-card">
-            <div class="step-num">BEST ALL-ROUND</div>
-            <h3>Lecture Sharp 1080p30</h3>
-            <p>H.264 · RF 25 · Fast · <code>stillimage</code> · AAC Mono 96k. Keeps code editors, formulas, and whiteboard text crystal clear on laptops &amp; phones.</p>
-          </div>
-          <div class="step-card">
-            <div class="step-num">LOWEST STORAGE</div>
-            <h3>Lecture Tiny 720p24</h3>
-            <p>H.265 · RF 26 · Fast · 24 fps · AAC Mono 64k. Ideal if you have 20+ recorded classes and want to free tens of gigabytes safely.</p>
-          </div>
-          <div class="step-card">
-            <div class="step-num">FASTEST ENCODE</div>
-            <h3>H.264 (NVENC / QSV)</h3>
-            <p>In the Turbo Engine, switch Video Encoder to your GPU (NVIDIA NVENC or Intel Quick Sync) to finish a 90-minute video in just a few minutes.</p>
-          </div>
-        </div>
-      </section>
-    </div>
-  `;
-}
-
 function renderActionDock() {
   const totals = computeTotals();
-  const canBrowserRun = totals.realFiles > 0 && !state.isEncoding;
+  const canCompress = totals.realFiles > 0 && !state.isEncoding;
 
   return `
     <div class="action-dock">
       <div class="dock-inner">
         <div class="save-group">
-          <span class="save-label" title="${escapeHtml(t('saveToLabel'))}">Save As</span>
+          <span class="save-label">Save As</span>
           <div class="save-input-wrap">
-            <input id="output-path-input" type="text" class="save-path-input" aria-label="${escapeHtml(t('saveToLabel'))}" value="${escapeHtml(state.outputPath)}" placeholder="D:\\Compressed Classes" />
-            <select id="pattern-select" class="select pattern-select" data-setting="filenamePattern" title="Output filename pattern">
-              ${FILENAME_PATTERNS.map(
-                (fp) => `<option value="${fp.id}" ${state.settings.filenamePattern === fp.id ? 'selected' : ''}>${escapeHtml(fp.label)}</option>`
-              ).join('')}
-            </select>
+            <input id="output-path-input" type="text" class="save-path-input" aria-label="Save As folder location" value="${escapeHtml(state.outputPath)}" placeholder="D:\\Compressed Classes" />
             <button type="button" id="btn-choose-folder" class="btn btn-secondary btn-sm" data-action="choose-folder">
-              ${ICONS.folder} ${escapeHtml(state.directoryName ? state.directoryName : t('chooseFolder'))}
+              ${ICONS.folder} ${escapeHtml(state.directoryName ? state.directoryName : 'Choose Folder')}
             </button>
           </div>
         </div>
@@ -902,33 +506,45 @@ function renderActionDock() {
           }
           ${
             state.isEncoding
-              ? `<button type="button" id="btn-stop-encode" class="btn btn-danger btn-sm" data-action="stop-encoding">${ICONS.stop} ${escapeHtml(t('stopEncoding'))}</button>`
-              : `<button type="button" id="btn-compress-browser" class="btn btn-secondary btn-sm" data-action="start-browser-encode" ${canBrowserRun ? '' : 'disabled'} title="${totals.realFiles === 0 ? 'Add real local videos to compress in browser' : 'Compress queued videos directly in your browser'}">${ICONS.play} ${escapeHtml(t('compressBrowser'))}</button>`
+              ? `<button type="button" id="btn-stop-encode" class="btn btn-danger" data-action="stop-encoding">${ICONS.stop} Stop</button>`
+              : `<button type="button" id="btn-compress" class="btn btn-primary" data-action="start-encode" ${canCompress ? '' : 'disabled'} title="${totals.realFiles === 0 ? 'Add video files to compress' : 'Start compressing all queued videos'}">${ICONS.play} Compress</button>`
           }
-          <button type="button" id="btn-export-turbo" class="btn btn-primary btn-sm" data-action="export-turbo">${ICONS.terminal} ${escapeHtml(t('exportTurbo'))}</button>
         </div>
       </div>
     </div>
   `;
 }
 
-function renderOverrideModal() {
+function renderEditModal() {
   if (!state.overrideModalId) return '';
   const item = state.queue.find((q) => q.id === state.overrideModalId);
   if (!item) return '';
   const eff = getEffectiveSettings(item);
+  const currentBaseName = item.customOutputName || stripExtension(item.name);
+  const ext = eff.container === 'mkv' ? 'mkv' : 'mp4';
 
   return `
     <div class="modal-backdrop" data-action="close-modal-backdrop">
-      <div class="modal-card" role="dialog" aria-modal="true" aria-label="Per-video override">
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="Rename or customize video">
         <div class="modal-head">
-          <h3>Custom Override</h3>
+          <h3>Edit Output Settings</h3>
           <button type="button" class="icon-btn" data-action="close-modal">${ICONS.close}</button>
         </div>
         <div class="modal-body">
-          <div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:14px;">
-            <strong style="color:var(--text-primary);">${escapeHtml(item.name)}</strong>
-            ${state.masterLocked ? `<div style="margin-top:6px;color:var(--accent);">Saving this override will turn off Master Profile Lock for this item while keeping your other videos consistent.</div>` : ''}
+          <div class="field">
+            <label for="ov-name">Output File Name</label>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <input id="ov-name" type="text" class="input mono" value="${escapeHtml(currentBaseName)}" />
+              <span class="mono" style="font-size:12px;color:var(--text-muted);flex-shrink:0;">.${ext}</span>
+            </div>
+            <div class="field-hint">Defaults to your original filename: ${escapeHtml(stripExtension(item.name))}.${ext}</div>
+          </div>
+
+          <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />
+
+          <div style="font-size:12px;color:var(--text-secondary);margin-bottom:10px;">
+            Optional quality override for this video only
+            ${state.masterLocked ? `<div style="margin-top:4px;color:var(--accent);">Changing quality below turns off Master Profile Lock for this file.</div>` : ''}
           </div>
           <div class="field-row">
             <div class="field">
@@ -958,9 +574,9 @@ function renderOverrideModal() {
           </div>
         </div>
         <div class="modal-foot">
-          ${item.override ? `<button type="button" class="btn btn-ghost btn-sm" data-action="reset-override" data-id="${item.id}">Use Master Profile</button>` : ''}
+          ${item.override ? `<button type="button" class="btn btn-ghost btn-sm" data-action="reset-override" data-id="${item.id}">Reset to Master</button>` : ''}
           <button type="button" class="btn btn-secondary btn-sm" data-action="close-modal">Cancel</button>
-          <button type="button" class="btn btn-primary btn-sm" data-action="save-override" data-id="${item.id}">Save Override</button>
+          <button type="button" class="btn btn-primary btn-sm" data-action="save-override" data-id="${item.id}">Save</button>
         </div>
       </div>
     </div>
@@ -968,20 +584,14 @@ function renderOverrideModal() {
 }
 
 function render() {
-  t = createTranslator(state.lang);
   const root = document.getElementById('app');
   if (!root) return;
 
-  let body = '';
-  if (state.tab === 'studio') body = renderStudioView();
-  if (state.tab === 'turbo') body = renderTurboView();
-  if (state.tab === 'guide') body = renderGuideView();
-
   root.innerHTML = `
     ${renderHeader()}
-    <div class="shell">${body}</div>
+    <div class="shell">${renderMainView()}</div>
     ${renderActionDock()}
-    ${renderOverrideModal()}
+    ${renderEditModal()}
   `;
 
   bindDynamicInputs();
@@ -1000,9 +610,7 @@ function bindDynamicInputs() {
     dropzone.addEventListener('drop', (e) => {
       e.preventDefault();
       dropzone.classList.remove('dragging');
-      if (e.dataTransfer?.files?.length) {
-        addLocalFiles(Array.from(e.dataTransfer.files));
-      }
+      if (e.dataTransfer?.files?.length) addLocalFiles(Array.from(e.dataTransfer.files));
     });
     dropzone.addEventListener('click', (e) => {
       if (e.target.closest('button')) return;
@@ -1025,8 +633,8 @@ function bindDynamicInputs() {
       persistPrefs();
       toast(
         state.masterLocked
-          ? 'Master Profile locked across all queued videos.'
-          : 'Master Profile unlocked — you can override individual videos.',
+          ? 'Master Profile locked for all videos.'
+          : 'Unlocked — you can customize individual videos.',
         'info'
       );
       render();
@@ -1038,18 +646,9 @@ function bindDynamicInputs() {
     outInput.addEventListener('input', (e) => {
       state.outputPath = e.target.value;
       persistPrefs();
-      const cliPre = document.getElementById('cli-preview-text');
-      if (cliPre) {
-        const sampleFile = state.queue[0]?.name || 'Class_Recording_01.mp4';
-        cliPre.textContent =
-          state.cliView === 'handbrake'
-            ? buildHandBrakeCommandString(sampleFile, state.settings, state.outputPath || 'output')
-            : buildFfmpegCommandString(sampleFile, state.settings, state.outputPath || 'output');
-      }
     });
   }
 
-  // Setting selects & slider
   document.querySelectorAll('[data-setting]').forEach((el) => {
     if (el.type === 'range') {
       el.addEventListener('input', (e) => {
@@ -1058,12 +657,11 @@ function bindDynamicInputs() {
         state.settings.presetId = 'custom';
         const rfValEl = document.getElementById('rf-value');
         if (rfValEl) rfValEl.textContent = String(val);
-        const rfInfo = describeRf(val, state.settings.encoder);
+        const rfInfo = describeRf(val);
         const badgeEl = document.querySelector('.rf-badge');
-        if (badgeEl) badgeEl.textContent = state.lang === 'ta' ? rfInfo.labelTa : rfInfo.label;
+        if (badgeEl) badgeEl.textContent = rfInfo.label;
         const profBadge = document.querySelector('.inspector-profile-badge');
-        const currentEnc = ENCODERS.find((enc) => enc.id === state.settings.encoder) || ENCODERS[0];
-        if (profBadge) profBadge.textContent = `RF ${val} · ${currentEnc.short}`;
+        if (profBadge) profBadge.textContent = `RF ${val} · H.264`;
       });
       el.addEventListener('change', () => {
         persistPrefs();
@@ -1077,9 +675,7 @@ function bindDynamicInputs() {
       let val = e.target.value;
       if (key === 'rf' || key === 'audioBitrate') val = Number(val);
       state.settings[key] = val;
-      if (key !== 'filenamePattern' && key !== 'priority') {
-        state.settings.presetId = 'custom';
-      }
+      state.settings.presetId = 'custom';
       persistPrefs();
       render();
     });
@@ -1091,29 +687,6 @@ function bindDynamicInputs() {
       persistPrefs();
     });
   });
-
-  // Calculator inputs on guide tab
-  const calcGb = document.getElementById('calc-gb');
-  const calcMin = document.getElementById('calc-min');
-  const calcType = document.getElementById('calc-type');
-  if (calcGb) {
-    calcGb.addEventListener('change', (e) => {
-      state.calc.sizeGb = Math.max(0.1, Number(e.target.value) || 2.5);
-      render();
-    });
-  }
-  if (calcMin) {
-    calcMin.addEventListener('change', (e) => {
-      state.calc.minutes = Math.max(1, Number(e.target.value) || 90);
-      render();
-    });
-  }
-  if (calcType) {
-    calcType.addEventListener('change', (e) => {
-      state.calc.contentType = e.target.value;
-      render();
-    });
-  }
 }
 
 async function addLocalFiles(files) {
@@ -1121,11 +694,10 @@ async function addLocalFiles(files) {
     (f) => f.type.startsWith('video/') || /\.(mp4|mkv|mov|avi|webm|m4v|wmv|flv)$/i.test(f.name)
   );
   if (accepted.length === 0) {
-    toast('Please drop video files (.mp4, .mkv, .mov, .avi, .webm).', 'error');
+    toast('Please add video files (.mp4, .mkv, .mov, .avi, .webm).', 'error');
     return;
   }
 
-  // Remove sample entries automatically when the user drops their first real videos
   if (state.queue.some((q) => q.isSample)) {
     state.queue = state.queue.filter((q) => !q.isSample);
   }
@@ -1134,6 +706,7 @@ async function addLocalFiles(files) {
     id: uid(),
     file,
     name: file.name,
+    customOutputName: '',
     size: file.size,
     duration: 0,
     width: 1920,
@@ -1151,7 +724,7 @@ async function addLocalFiles(files) {
   }));
 
   state.queue.push(...newItems);
-  toast(`Added ${newItems.length} video${newItems.length === 1 ? '' : 's'} to queue.`, 'success');
+  toast(`Added ${newItems.length} video${newItems.length === 1 ? '' : 's'}.`, 'success');
   render();
 
   for (const item of newItems) {
@@ -1171,18 +744,20 @@ function loadSamples() {
     if (!existingIds.has(s.id)) {
       state.queue.push({
         ...s,
+        customOutputName: '',
         status: 'queued',
         progress: 0,
         statusNote: '',
         override: null,
         resultBlob: null,
+        resultFilename: '',
         actualSize: null,
         error: ''
       });
       added++;
     }
   }
-  toast(added ? `Loaded ${added} sample class recordings.` : 'Sample recordings already loaded.', 'info');
+  toast(added ? `Loaded ${added} sample videos.` : 'Sample videos are already loaded.', 'info');
   render();
 }
 
@@ -1192,25 +767,23 @@ async function chooseOutputFolder() {
       const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
       state.directoryHandle = handle;
       state.directoryName = handle.name;
-      if (!state.outputPath || state.outputPath === 'D:\\Compressed Classes') {
-        state.outputPath = handle.name;
-      }
+      state.outputPath = handle.name;
       persistPrefs();
-      toast(`Direct save folder set: ${handle.name}`, 'success');
+      toast(`Saving directly to folder: ${handle.name}`, 'success');
       render();
       return;
     } catch (err) {
       if (err?.name === 'AbortError') return;
     }
   }
-  toast('Type your folder path in the Save As box (used by Turbo scripts).', 'info');
+  toast('Enter your save path in the Save As box (compressed files will download if your browser restricts direct folder access).', 'info');
   document.getElementById('output-path-input')?.focus();
 }
 
-async function runBrowserQueue() {
+async function runCompressionQueue() {
   const targets = state.queue.filter((q) => !q.isSample && q.file && q.status !== 'done');
   if (targets.length === 0) {
-    toast('Add local video files first (sample entries are for preview & script export).', 'info');
+    toast('Add your real video files to start compressing.', 'info');
     return;
   }
 
@@ -1228,7 +801,7 @@ async function runBrowserQueue() {
     const eff = getEffectiveSettings(item);
     item.status = 'encoding';
     item.progress = 2;
-    item.statusNote = 'Preparing encoder…';
+    item.statusNote = 'Preparing compressor…';
     item.error = '';
     render();
 
@@ -1236,13 +809,14 @@ async function runBrowserQueue() {
       const result = await compressFileInBrowser({
         file: item.file,
         settings: eff,
+        customOutputName: item.customOutputName,
         onStatus: (msg) => {
           item.statusNote = msg;
           render();
         },
         onProgress: (pct) => {
           item.progress = pct;
-          item.statusNote = `Encoding in browser · ${pct}%`;
+          item.statusNote = `Compressing · ${pct}%`;
           const row = document.querySelector(`.queue-item[data-id="${item.id}"]`);
           const fill = row?.querySelector('.progress-fill');
           const pill = row?.querySelector('.status-pill');
@@ -1261,11 +835,8 @@ async function runBrowserQueue() {
 
       const saveRes = await saveBlobToDestination(result.blob, result.filename, state.directoryHandle);
       item.statusNote = saveRes.savedDirectly
-        ? `Saved directly to ${state.directoryName}/${result.filename}`
-        : `Ready & downloaded as ${result.filename}`;
-      if (result.fallbackApplied) {
-        item.statusNote += ' (used universal H.264 in browser)';
-      }
+        ? `Saved to ${state.directoryName}/${result.filename}`
+        : `Saved as ${result.filename}`;
       render();
     } catch (err) {
       if (state.cancelRequested) {
@@ -1274,7 +845,7 @@ async function runBrowserQueue() {
         item.statusNote = '';
       } else {
         item.status = 'error';
-        item.error = err?.message || 'Compression failed. Try Turbo Engine for large files.';
+        item.error = err?.message || 'Compression failed. Please try a smaller file or refresh.';
       }
       render();
     }
@@ -1285,23 +856,13 @@ async function runBrowserQueue() {
   }
   state.isEncoding = false;
   if (!state.cancelRequested) {
-    toast('Queue finished! Check your saved videos.', 'success');
+    toast('All done! Your compressed videos are saved.', 'success');
   }
   render();
 }
 
 function handleAction(action, el, e) {
   switch (action) {
-    case 'switch-tab':
-      state.tab = el.dataset.tab;
-      render();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      break;
-    case 'set-lang':
-      state.lang = el.dataset.lang;
-      persistPrefs();
-      render();
-      break;
     case 'pick-files':
       document.getElementById('file-input')?.click();
       break;
@@ -1327,15 +888,6 @@ function handleAction(action, el, e) {
       persistPrefs();
       render();
       break;
-    case 'set-cli-view':
-      state.cliView = el.dataset.view;
-      render();
-      break;
-    case 'copy-cli': {
-      const text = document.getElementById('cli-preview-text')?.textContent || '';
-      if (text) copyText(text);
-      break;
-    }
     case 'remove-item':
       state.queue = state.queue.filter((q) => q.id !== el.dataset.id);
       render();
@@ -1351,7 +903,7 @@ function handleAction(action, el, e) {
     case 'download-item': {
       const item = state.queue.find((q) => q.id === el.dataset.id);
       if (item?.resultBlob) {
-        saveBlobToDestination(item.resultBlob, item.resultFilename || buildOutputFilename(item.name, state.settings), state.directoryHandle);
+        saveBlobToDestination(item.resultBlob, item.resultFilename || getItemOutputName(item), state.directoryHandle);
       }
       break;
     }
@@ -1372,15 +924,27 @@ function handleAction(action, el, e) {
     case 'save-override': {
       const item = state.queue.find((q) => q.id === el.dataset.id);
       if (item) {
-        item.override = {
-          rf: Math.max(14, Math.min(36, Number(document.getElementById('ov-rf')?.value) || 25)),
-          resolution: document.getElementById('ov-res')?.value || state.settings.resolution,
-          fps: document.getElementById('ov-fps')?.value || state.settings.fps,
-          audioBitrate: Number(document.getElementById('ov-audio')?.value) || state.settings.audioBitrate
-        };
-        state.masterLocked = false;
+        const enteredName = (document.getElementById('ov-name')?.value || '').trim();
+        const origBase = stripExtension(item.name);
+        item.customOutputName = enteredName && enteredName !== origBase ? enteredName : '';
+
+        const newRf = Math.max(14, Math.min(36, Number(document.getElementById('ov-rf')?.value) || state.settings.rf));
+        const newRes = document.getElementById('ov-res')?.value || state.settings.resolution;
+        const newFps = document.getElementById('ov-fps')?.value || state.settings.fps;
+        const newAudio = Number(document.getElementById('ov-audio')?.value) || state.settings.audioBitrate;
+
+        const changedQuality =
+          newRf !== state.settings.rf ||
+          newRes !== state.settings.resolution ||
+          newFps !== state.settings.fps ||
+          newAudio !== Number(state.settings.audioBitrate);
+
+        if (changedQuality) {
+          item.override = { rf: newRf, resolution: newRes, fps: newFps, audioBitrate: newAudio };
+          state.masterLocked = false;
+        }
         persistPrefs();
-        toast(`Saved custom override for ${item.name}.`, 'success');
+        toast(`Updated ${getItemOutputName(item)}.`, 'success');
       }
       state.overrideModalId = null;
       render();
@@ -1390,7 +954,7 @@ function handleAction(action, el, e) {
       const item = state.queue.find((q) => q.id === el.dataset.id);
       if (item) {
         item.override = null;
-        toast(`Reverted ${item.name} to Master Profile.`, 'info');
+        toast('Reset to Master Profile.', 'info');
       }
       state.overrideModalId = null;
       render();
@@ -1399,60 +963,13 @@ function handleAction(action, el, e) {
     case 'choose-folder':
       chooseOutputFolder();
       break;
-    case 'start-browser-encode':
-      runBrowserQueue();
+    case 'start-encode':
+      runCompressionQueue();
       break;
     case 'stop-encoding':
       state.cancelRequested = true;
       abortBrowserCompression();
-      toast('Stopping browser compression…', 'info');
-      break;
-    case 'export-turbo':
-      state.tab = 'turbo';
-      render();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      break;
-    case 'set-turbo-preview':
-      state.turboPreview = el.dataset.preview;
-      render();
-      break;
-    case 'copy-turbo': {
-      const ps = generatePowerShellScript({ files: state.queue, settings: state.settings, outputPath: state.outputPath, locked: state.masterLocked });
-      const ws = generateWatchFolderScript({ settings: state.settings, outputPath: state.outputPath });
-      const sh = generateBashScript({ files: state.queue, settings: state.settings, outputPath: state.outputPath });
-      copyText(state.turboPreview === 'watch' ? ws : state.turboPreview === 'sh' ? sh : ps);
-      break;
-    }
-    case 'download-ps1':
-      downloadTextFile(
-        'crisppress-batch.ps1',
-        generatePowerShellScript({ files: state.queue, settings: state.settings, outputPath: state.outputPath, locked: state.masterLocked })
-      );
-      toast('Downloaded crisppress-batch.ps1', 'success');
-      break;
-    case 'download-bat':
-      downloadTextFile('Run-CrispPress.bat', generateBatLauncher());
-      toast('Downloaded Run-CrispPress.bat', 'success');
-      break;
-    case 'download-watch':
-      downloadTextFile(
-        'crisppress-watch.ps1',
-        generateWatchFolderScript({ settings: state.settings, outputPath: state.outputPath })
-      );
-      toast('Downloaded crisppress-watch.ps1', 'success');
-      break;
-    case 'download-sh':
-      downloadTextFile(
-        'crisppress-batch.sh',
-        generateBashScript({ files: state.queue, settings: state.settings, outputPath: state.outputPath })
-      );
-      toast('Downloaded crisppress-batch.sh', 'success');
-      break;
-    case 'copy-eco-fix':
-      copyText('powercfg /powerthrottling disable /path "C:\\Program Files\\HandBrake\\HandBrake.exe"');
-      break;
-    case 'copy-eco-undo':
-      copyText('powercfg /powerthrottling reset /path "C:\\Program Files\\HandBrake\\HandBrake.exe"');
+      toast('Stopping compression…', 'info');
       break;
     default:
       break;

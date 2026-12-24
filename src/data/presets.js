@@ -11,10 +11,7 @@ export const DEFAULT_SETTINGS = {
   audioCodec: 'aac',
   audioBitrate: 96,
   audioChannels: 'mono',
-  priority: 'AboveNormal',
-  preventSleep: true,
-  noEcoQoS: true,
-  filenamePattern: '{name}_compressed'
+  preventSleep: true
 };
 
 export const PRESETS = [
@@ -23,8 +20,7 @@ export const PRESETS = [
     name: 'Lecture Sharp 1080p30',
     tag: 'Recommended',
     badgeType: 'amber',
-    description: 'Tuned for Snipping Tool classes: razor-sharp slides & code text at a fraction of the size.',
-    descriptionTa: 'Snipping Tool கிளாஸ் வீடியோக்களுக்கு சிறந்தது: தெளிவான எழுத்துக்கள், மிகக் குறைந்த சைஸ்.',
+    description: 'Clear text & slides for class recordings with huge size savings.',
     settings: {
       container: 'mp4',
       encoder: 'libx264',
@@ -41,10 +37,9 @@ export const PRESETS = [
   {
     id: 'fast-1080p30',
     name: 'Fast 1080p30',
-    tag: 'HandBrake Match',
+    tag: 'Balanced',
     badgeType: 'neutral',
-    description: 'Matches HandBrake’s go-to Fast 1080p30 preset with H.264 RF 25 and smooth universal playback.',
-    descriptionTa: 'HandBrake-ன் Fast 1080p30 போலவே — H.264 RF 25, எல்லா டிவைஸிலும் ப்ளே ஆகும்.',
+    description: 'Smooth 1080p playback with H.264 RF 25 and stereo audio.',
     settings: {
       container: 'mp4',
       encoder: 'libx264',
@@ -61,10 +56,9 @@ export const PRESETS = [
   {
     id: 'fast-720p30',
     name: 'Fast 720p30',
-    tag: 'HandBrake Match',
+    tag: 'Smaller',
     badgeType: 'neutral',
-    description: 'Matches HandBrake Fast 720p30 — ideal when you want small files that encode quickly.',
-    descriptionTa: 'HandBrake Fast 720p30 போலவே — வேகமாக கம்ப்ரஸ் ஆகி சைஸ் ரொம்ப குறையும்.',
+    description: 'Faster compression and compact 720p file size.',
     settings: {
       container: 'mp4',
       encoder: 'libx264',
@@ -83,14 +77,13 @@ export const PRESETS = [
     name: 'Lecture Tiny 720p24',
     tag: 'Smallest Size',
     badgeType: 'emerald',
-    description: 'H.265 archive mode — shrinks 2.5 GB class recordings down to ~150–250 MB.',
-    descriptionTa: 'H.265 அல்ட்ரா-ஸ்மால் மோடு — 2.5 GB கிளாஸ் வீடியோவை ~150–250 MB-ஆக குறைக்கும்.',
+    description: 'Maximum space savings while keeping slides readable.',
     settings: {
       container: 'mp4',
-      encoder: 'libx265',
-      rf: 26,
+      encoder: 'libx264',
+      rf: 28,
       speedPreset: 'fast',
-      tune: 'none',
+      tune: 'stillimage',
       resolution: '720p',
       fps: '24',
       audioCodec: 'aac',
@@ -100,15 +93,14 @@ export const PRESETS = [
   },
   {
     id: 'archive-master-1080',
-    name: 'Archive Master 1080p',
-    tag: 'Near Lossless',
+    name: 'High Quality 1080p',
+    tag: 'Sharpest',
     badgeType: 'neutral',
-    description: 'Maximum clarity for keeping permanent reference recordings with H.265 RF 22.',
-    descriptionTa: 'நீண்ட நாள் சேமிக்க மிக உயர்ந்த தரம் (H.265 RF 22).',
+    description: 'Higher clarity for keeping permanent master recordings.',
     settings: {
       container: 'mp4',
-      encoder: 'libx265',
-      rf: 22,
+      encoder: 'libx264',
+      rf: 21,
       speedPreset: 'medium',
       tune: 'none',
       resolution: '1080p',
@@ -121,10 +113,9 @@ export const PRESETS = [
   {
     id: 'fast-480p30',
     name: 'Quick Share 480p30',
-    tag: 'Mobile Friendly',
+    tag: 'Mobile',
     badgeType: 'neutral',
-    description: 'Tiny files for sending lecture clips quickly over chat or mobile storage.',
-    descriptionTa: 'மொபைல் / மெசேஜில் வேகமாக ஷேர் பண்ண சிறிய சைஸ் (480p).',
+    description: 'Tiny files for sending clips quickly over chat or mobile.',
     settings: {
       container: 'mp4',
       encoder: 'libx264',
@@ -143,63 +134,12 @@ export const PRESETS = [
 export const ENCODERS = [
   {
     id: 'libx264',
-    label: 'H.264 (x264 · CPU)',
-    short: 'H.264 x264',
+    label: 'H.264 (x264)',
+    short: 'H.264',
     hbName: 'x264',
     efficiency: 1.0,
     speedFactor: 1.0,
-    browserSupported: true,
-    note: 'Best compatibility on every phone, laptop & browser.'
-  },
-  {
-    id: 'libx265',
-    label: 'H.265 (x265 · CPU)',
-    short: 'H.265 x265',
-    hbName: 'x265',
-    efficiency: 0.62,
-    speedFactor: 0.58,
-    browserSupported: false,
-    note: '~38% smaller than H.264 at equal quality (Turbo Engine recommended).'
-  },
-  {
-    id: 'h264_nvenc',
-    label: 'H.264 (NVIDIA NVENC GPU)',
-    short: 'NVENC H.264',
-    hbName: 'nvenc_h264',
-    efficiency: 1.18,
-    speedFactor: 4.8,
-    browserSupported: false,
-    note: '5× faster background encoding on NVIDIA RTX / GTX GPUs.'
-  },
-  {
-    id: 'hevc_nvenc',
-    label: 'H.265 (NVIDIA NVENC GPU)',
-    short: 'NVENC H.265',
-    hbName: 'nvenc_h265',
-    efficiency: 0.72,
-    speedFactor: 4.2,
-    browserSupported: false,
-    note: 'Blazing-fast GPU compression with tiny file sizes.'
-  },
-  {
-    id: 'h264_qsv',
-    label: 'H.264 (Intel Quick Sync)',
-    short: 'Intel QSV',
-    hbName: 'qsv_h264',
-    efficiency: 1.16,
-    speedFactor: 3.8,
-    browserSupported: false,
-    note: 'Hardware encoding built into Intel laptops — minimal CPU heat.'
-  },
-  {
-    id: 'h264_amf',
-    label: 'H.264 (AMD AMF GPU)',
-    short: 'AMD AMF',
-    hbName: 'vce_h264',
-    efficiency: 1.2,
-    speedFactor: 3.9,
-    browserSupported: false,
-    note: 'Hardware encoding for AMD Radeon GPUs & APUs.'
+    note: 'Universal playback on every laptop, phone, and browser.'
   }
 ];
 
@@ -208,15 +148,15 @@ export const SPEED_PRESETS = [
   { id: 'superfast', label: 'Super Fast', sizeMult: 1.28, speedMult: 2.0 },
   { id: 'veryfast', label: 'Very Fast', sizeMult: 1.15, speedMult: 1.55 },
   { id: 'faster', label: 'Faster', sizeMult: 1.07, speedMult: 1.25 },
-  { id: 'fast', label: 'Fast (HandBrake default)', sizeMult: 1.0, speedMult: 1.0 },
+  { id: 'fast', label: 'Fast (Recommended)', sizeMult: 1.0, speedMult: 1.0 },
   { id: 'medium', label: 'Medium', sizeMult: 0.9, speedMult: 0.68 },
-  { id: 'slow', label: 'Slow (Tightest size)', sizeMult: 0.8, speedMult: 0.4 }
+  { id: 'slow', label: 'Slow (Smallest size)', sizeMult: 0.8, speedMult: 0.4 }
 ];
 
 export const TUNE_OPTIONS = [
   { id: 'none', label: 'None' },
   { id: 'stillimage', label: 'Still Image (Slides & Notes)' },
-  { id: 'animation', label: 'Animation (Code & Screen UI)' },
+  { id: 'animation', label: 'Animation (Code & Screen)' },
   { id: 'film', label: 'Film (Live Camera)' },
   { id: 'fastdecode', label: 'Fast Decode' }
 ];
@@ -230,19 +170,12 @@ export const RESOLUTION_OPTIONS = [
 
 export const FPS_OPTIONS = [
   { id: 'source', label: 'Same as Source', value: null, factor: 1.0 },
-  { id: '30', label: '30 fps (Peak)', value: 30, factor: 0.92 },
-  { id: '24', label: '24 fps (Class Smooth)', value: 24, factor: 0.8 },
-  { id: '15', label: '15 fps (Static Slides)', value: 15, factor: 0.62 }
+  { id: '30', label: '30 fps', value: 30, factor: 0.92 },
+  { id: '24', label: '24 fps', value: 24, factor: 0.8 },
+  { id: '15', label: '15 fps', value: 15, factor: 0.62 }
 ];
 
 export const AUDIO_BITRATES = [64, 96, 128, 160, 192];
-
-export const FILENAME_PATTERNS = [
-  { id: '{name}_compressed', label: '{name}_compressed' },
-  { id: '{name}_RF{rf}', label: '{name}_RF{rf}' },
-  { id: '{name}_clean', label: '{name}_clean' },
-  { id: '{name}', label: '{name} (same name)' }
-];
 
 export const SAMPLE_VIDEOS = [
   {
@@ -287,54 +220,11 @@ export const SAMPLE_VIDEOS = [
   }
 ];
 
-export function describeRf(rf, encoder = 'libx264') {
-  const isHevc = encoder.includes('265') || encoder.includes('hevc');
-  const effective = isHevc ? rf - 2 : rf;
-
-  if (effective <= 18) {
-    return {
-      label: 'Archival',
-      labelTa: 'மிக உயர்ந்த தரம்',
-      detail: 'Virtually indistinguishable from source, larger files.',
-      tone: 'blue'
-    };
-  }
-  if (effective <= 21) {
-    return {
-      label: 'Very High',
-      labelTa: 'உயர்ந்த தரம்',
-      detail: 'Sharp for live camera & detailed edits.',
-      tone: 'blue'
-    };
-  }
-  if (effective <= 23) {
-    return {
-      label: 'Balanced',
-      labelTa: 'சமநிலையான தரம்',
-      detail: 'HandBrake’s standard sweet spot for mixed video.',
-      tone: 'emerald'
-    };
-  }
-  if (effective <= 26) {
-    return {
-      label: 'Lecture Crisp',
-      labelTa: 'கிளாஸ் வீடியோவுக்கு சிறந்தது',
-      detail: 'Ideal RF 25 zone — crisp text & slides with huge size drop.',
-      tone: 'amber'
-    };
-  }
-  if (effective <= 30) {
-    return {
-      label: 'Compact',
-      labelTa: 'சிறிய சைஸ்',
-      detail: 'Very small files; slight softness on fast motion.',
-      tone: 'amber'
-    };
-  }
-  return {
-    label: 'Aggressive',
-    labelTa: 'மிக அதிக கம்ப்ரஷன்',
-    detail: 'Smallest possible file; visible compression blocks.',
-    tone: 'muted'
-  };
+export function describeRf(rf) {
+  if (rf <= 18) return { label: 'Archival', detail: 'Very sharp, larger files.' };
+  if (rf <= 21) return { label: 'Very High', detail: 'Crisp for camera & detailed video.' };
+  if (rf <= 23) return { label: 'Balanced', detail: 'Great all-round quality.' };
+  if (rf <= 26) return { label: 'Lecture Crisp', detail: 'Best RF 25 zone for class recordings.' };
+  if (rf <= 30) return { label: 'Compact', detail: 'Very small files, slight softness.' };
+  return { label: 'Aggressive', detail: 'Smallest size, lower detail.' };
 }

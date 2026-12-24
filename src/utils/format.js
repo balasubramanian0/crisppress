@@ -44,15 +44,11 @@ export function stripExtension(filename) {
   return idx > 0 ? filename.slice(0, idx) : filename;
 }
 
-export function buildOutputFilename(sourceName, settings) {
-  const base = stripExtension(sourceName).replace(/[<>:"/\\|?*]+/g, '_');
-  const pattern = settings.filenamePattern || '{name}_compressed';
+export function buildOutputFilename(sourceName, settings, customBaseName = '') {
+  const rawBase = (customBaseName && customBaseName.trim()) ? customBaseName.trim() : stripExtension(sourceName);
+  const base = stripExtension(rawBase).replace(/[<>:"/\\|?*]+/g, '_');
   const ext = settings.container === 'mkv' ? 'mkv' : 'mp4';
-  const stem = pattern
-    .replace(/\{name\}/g, base)
-    .replace(/\{rf\}/g, String(settings.rf))
-    .replace(/\{res\}/g, settings.resolution === 'source' ? 'src' : settings.resolution);
-  return `${stem}.${ext}`;
+  return `${base}.${ext}`;
 }
 
 export function uid() {
