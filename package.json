@@ -12,7 +12,8 @@
   "dependencies": {
     "@ffmpeg/ffmpeg": "^0.12.15",
     "@ffmpeg/util": "^0.12.2",
-    "express": "^5.1.0"
+    "express": "^5.1.0",
+    "mediabunny": "^1.66.8"
   },
   "devDependencies": {
     "vite": "^6.2.0"

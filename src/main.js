@@ -809,14 +809,22 @@ async function runCompressionQueue() {
       const result = await compressFileInBrowser({
         file: item.file,
         settings: eff,
+        durationHint: item.duration || 0,
         customOutputName: item.customOutputName,
+        directoryHandle: state.directoryHandle,
         onStatus: (msg) => {
           item.statusNote = msg;
-          render();
+          const row = document.querySelector(`.queue-item[data-id="${item.id}"]`);
+          const note = row?.querySelector('.item-status-note');
+          if (note) {
+            note.textContent = msg;
+          } else {
+            render();
+          }
         },
-        onProgress: (pct) => {
+        onProgress: (pct, detailText) => {
           item.progress = pct;
-          item.statusNote = `Compressing · ${pct}%`;
+          item.statusNote = detailText || `Compressing · ${pct}%`;
           const row = document.querySelector(`.queue-item[data-id="${item.id}"]`);
           const fill = row?.querySelector('.progress-fill');
           const pill = row?.querySelector('.status-pill');
@@ -829,23 +837,29 @@ async function runCompressionQueue() {
 
       item.status = 'done';
       item.progress = 100;
-      item.resultBlob = result.blob;
+      item.resultBlob = result.blob || null;
       item.resultFilename = result.filename;
-      item.actualSize = result.size;
+      item.actualSize = result.size || item.actualSize;
 
-      const saveRes = await saveBlobToDestination(result.blob, result.filename, state.directoryHandle);
-      item.statusNote = saveRes.savedDirectly
-        ? `Saved to ${state.directoryName}/${result.filename}`
-        : `Saved as ${result.filename}`;
+      if (result.savedDirectly) {
+        item.statusNote = `Saved directly to ${state.directoryName}/${result.filename}`;
+      } else if (result.blob) {
+        const saveRes = await saveBlobToDestination(result.blob, result.filename, state.directoryHandle);
+        item.statusNote = saveRes.savedDirectly
+          ? `Saved directly to ${state.directoryName}/${result.filename}`
+          : `Saved as ${result.filename}`;
+      } else {
+        item.statusNote = `Saved as ${result.filename}`;
+      }
       render();
     } catch (err) {
-      if (state.cancelRequested) {
+      if (state.cancelRequested || err?.message === 'CANCELLED') {
         item.status = 'queued';
         item.progress = 0;
         item.statusNote = '';
       } else {
         item.status = 'error';
-        item.error = err?.message || 'Compression failed. Please try a smaller file or refresh.';
+        item.error = err?.message || 'Compression failed. Please try again.';
       }
       render();
     }
