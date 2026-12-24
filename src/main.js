@@ -17,6 +17,7 @@ import {
   escapeHtml,
   formatBytes,
   formatDuration,
+  formatEta,
   stripExtension,
   uid
 } from './utils/format.js';
@@ -29,6 +30,10 @@ import {
 } from './services/browserCompressor.js';
 
 const STORAGE_KEY = 'crisppress.prefs.v2';
+const RELEASES_URL = 'https://github.com/balasubramanian0/crisppress/releases/latest';
+const desktop = typeof window !== 'undefined' && window.crisppressDesktop?.isDesktop
+  ? window.crisppressDesktop
+  : null;
 
 const ICONS = {
   upload: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
@@ -37,7 +42,7 @@ const ICONS = {
   folder: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`,
   play: `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`,
   stop: `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>`,
-  sliders: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`,
+  refresh: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`,
   trash: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`,
   download: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
   edit: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`,
@@ -64,12 +69,17 @@ const state = {
   settings: {
     ...DEFAULT_SETTINGS,
     ...(savedPrefs.settings || {}),
-    encoder: 'libx264'
+    encoder: desktop ? savedPrefs.settings?.encoder || 'auto' : 'libx264'
   },
   queue: [],
   isEncoding: false,
   cancelRequested: false,
-  overrideModalId: null
+  overrideModalId: null,
+  // Desktop-only metadata
+  appVersion: '1.1.0',
+  desktopEncoders: [{ id: 'auto', label: 'H.264 (Auto Fastest GPU/CPU)', short: 'Auto Fastest' }],
+  fastestEncoder: null,
+  updateStatus: { state: 'idle', message: '', version: '', percent: 0 }
 };
 
 function persistPrefs() {
@@ -94,6 +104,24 @@ function getEffectiveSettings(item) {
 
 function getItemOutputName(item) {
   return buildOutputFilename(item.name, getEffectiveSettings(item), item.customOutputName);
+}
+
+function getEncoderDisplayList() {
+  if (desktop) {
+    return state.desktopEncoders;
+  }
+  return ENCODERS;
+}
+
+function getActiveEncoderShort() {
+  if (desktop) {
+    if (state.settings.encoder === 'auto' && state.fastestEncoder) {
+      return state.fastestEncoder.short;
+    }
+    const found = state.desktopEncoders.find((e) => e.id === state.settings.encoder);
+    return found ? found.short : 'Auto';
+  }
+  return 'H.264';
 }
 
 function toast(message, kind = 'info') {
@@ -127,13 +155,51 @@ function computeTotals() {
     totalIn += item.size;
     totalEst += item.status === 'done' && item.actualSize ? item.actualSize : est.estBytes;
     if (item.status === 'done') doneCount++;
-    if (!item.isSample && item.file) realFiles++;
+    if (!item.isSample && (item.file || item.filePath)) realFiles++;
   }
 
   const savedBytes = Math.max(0, totalIn - totalEst);
   const savedPct = totalIn > 0 ? Math.round((savedBytes / totalIn) * 100) : 0;
 
   return { totalIn, totalEst, savedBytes, savedPct, doneCount, realFiles };
+}
+
+function renderUpdateButton() {
+  if (!desktop) {
+    return `
+      <span class="local-badge">Processed locally</span>
+      <a class="btn btn-secondary btn-sm update-btn" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer" title="Download faster native Windows app">
+        ${ICONS.download} Windows App (Faster)
+      </a>
+    `;
+  }
+
+  const u = state.updateStatus;
+  let btnLabel = 'Check Updates';
+  let btnClass = 'btn btn-secondary btn-sm update-btn';
+  let disabled = false;
+
+  if (u.state === 'checking') {
+    btnLabel = 'Checking…';
+    disabled = true;
+  } else if (u.state === 'available') {
+    btnLabel = `Update v${u.version}`;
+    btnClass = 'btn btn-primary btn-sm update-btn';
+  } else if (u.state === 'downloading') {
+    btnLabel = `Downloading ${u.percent}%`;
+    disabled = true;
+  } else if (u.state === 'ready') {
+    btnLabel = `Restart to Update`;
+    btnClass = 'btn btn-secondary btn-sm update-btn ready';
+  }
+
+  return `
+    ${state.fastestEncoder ? `<span class="hw-badge" title="Fastest detected encoder">${escapeHtml(state.fastestEncoder.short)}</span>` : ''}
+    <span class="local-badge">v${escapeHtml(state.appVersion)}</span>
+    <button type="button" id="btn-update" class="${btnClass}" data-action="handle-update" ${disabled ? 'disabled' : ''}>
+      ${ICONS.refresh} ${escapeHtml(btnLabel)}
+    </button>
+  `;
 }
 
 function renderHeader() {
@@ -150,12 +216,12 @@ function renderHeader() {
           </svg>
           <div class="brand-text">
             <span class="brand-name">CrispPress</span>
-            <span class="brand-tag">Bulk Video Compressor</span>
+            <span class="brand-tag">${desktop ? 'Windows Desktop · Full Background Speed' : 'Bulk Video Compressor'}</span>
           </div>
         </div>
 
         <div class="topbar-right-note">
-          <span class="local-badge">Processed locally · Nothing uploaded</span>
+          ${renderUpdateButton()}
         </div>
       </div>
     </header>
@@ -165,12 +231,14 @@ function renderHeader() {
 function renderInspector() {
   const s = state.settings;
   const rfInfo = describeRf(s.rf);
+  const encList = getEncoderDisplayList();
+  const isCpuTuneAllowed = !desktop || s.encoder === 'libx264' || (s.encoder === 'auto' && state.fastestEncoder?.id === 'libx264');
 
   return `
     <aside class="inspector" aria-label="Master encoding settings">
       <div class="inspector-head">
         <h2>Master Profile</h2>
-        <span class="inspector-profile-badge">RF ${s.rf} · H.264</span>
+        <span class="inspector-profile-badge">RF ${s.rf} · ${escapeHtml(getActiveEncoderShort())}</span>
       </div>
 
       <div class="insp-group">
@@ -205,11 +273,15 @@ function renderInspector() {
         <div class="field">
           <label for="encoder-select">Video Encoder</label>
           <select id="encoder-select" class="select" data-setting="encoder">
-            ${ENCODERS.map(
-              (e) => `<option value="${e.id}" ${s.encoder === e.id ? 'selected' : ''}>${escapeHtml(e.label)}</option>`
-            ).join('')}
+            ${encList
+              .map(
+                (e) => `<option value="${e.id}" ${s.encoder === e.id ? 'selected' : ''}>${escapeHtml(e.label)}</option>`
+              )
+              .join('')}
           </select>
-          <div class="field-hint">${escapeHtml(ENCODERS[0].note)}</div>
+          <div class="field-hint">
+            ${desktop ? 'Auto selects your fastest hardware GPU (NVENC / Intel QSV / AMD) with multi-core CPU fallback.' : escapeHtml(ENCODERS[0].note)}
+          </div>
         </div>
 
         <div class="field">
@@ -242,7 +314,7 @@ function renderInspector() {
           </div>
           <div class="field">
             <label for="tune-select">Tune</label>
-            <select id="tune-select" class="select" data-setting="tune">
+            <select id="tune-select" class="select" data-setting="tune" ${isCpuTuneAllowed ? '' : 'disabled'}>
               ${TUNE_OPTIONS.map(
                 (tn) => `<option value="${tn.id}" ${s.tune === tn.id ? 'selected' : ''}>${escapeHtml(tn.label)}</option>`
               ).join('')}
@@ -309,7 +381,7 @@ function renderInspector() {
 
       <div class="insp-group">
         <div class="toggle-line">
-          <span>Keep screen awake while compressing</span>
+          <span>Keep PC awake while compressing</span>
           <label class="switch">
             <input type="checkbox" id="toggle-sleep" data-setting-bool="preventSleep" ${s.preventSleep ? 'checked' : ''} />
             <span class="switch-track"></span>
@@ -358,7 +430,7 @@ function renderQueueItem(item) {
             ${formatBytes(item.size)} → <strong style="color:var(--text-primary);">${item.status === 'done' ? '' : '~'}${formatBytes(displayOutSize)}</strong>
           </span>
           <span class="save-tag">-${savedPct}%</span>
-          <span class="mono" style="font-size:11px;color:var(--text-muted);">H.264 · RF ${eff.rf} · ${eff.resolution}</span>
+          <span class="mono" style="font-size:11px;color:var(--text-muted);">${escapeHtml(item.usedEngine || getActiveEncoderShort())} · RF ${eff.rf} · ${eff.resolution}</span>
         </div>
 
         ${
@@ -376,8 +448,8 @@ function renderQueueItem(item) {
 
       <div class="item-controls">
         ${
-          item.resultBlob
-            ? `<button type="button" class="icon-btn" title="Save compressed video" data-action="download-item" data-id="${item.id}">${ICONS.download}</button>`
+          item.status === 'done' && (item.resultBlob || item.outputFilePath)
+            ? `<button type="button" class="icon-btn" title="${desktop ? 'Open output folder' : 'Save compressed video'}" data-action="open-result" data-id="${item.id}">${desktop ? ICONS.folder : ICONS.download}</button>`
             : ''
         }
         <button type="button" class="icon-btn" title="Rename output or customize settings" data-action="open-override" data-id="${item.id}" ${item.status === 'encoding' ? 'disabled' : ''}>${ICONS.edit}</button>
@@ -395,7 +467,7 @@ function renderMainView() {
       <main>
         <section class="hero-compact">
           <h1>Shrink class recordings without losing clarity.</h1>
-          <p>Add your videos, pick one profile for the entire batch, choose where to save, and click Compress.</p>
+          <p>${desktop ? 'Runs at full native speed even when minimized — with automatic GPU acceleration and zero quality loss.' : 'Add your videos, pick one profile for the entire batch, choose where to save, and click Compress.'}</p>
         </section>
 
         <div id="dropzone" class="dropzone" role="button" tabindex="0" aria-label="Add videos">
@@ -493,7 +565,7 @@ function renderActionDock() {
           <div class="save-input-wrap">
             <input id="output-path-input" type="text" class="save-path-input" aria-label="Save As folder location" value="${escapeHtml(state.outputPath)}" placeholder="D:\\Compressed Classes" />
             <button type="button" id="btn-choose-folder" class="btn btn-secondary btn-sm" data-action="choose-folder">
-              ${ICONS.folder} ${escapeHtml(state.directoryName ? state.directoryName : 'Choose Folder')}
+              ${ICONS.folder} ${escapeHtml(!desktop && state.directoryName ? state.directoryName : 'Choose Folder')}
             </button>
           </div>
         </div>
@@ -614,7 +686,7 @@ function bindDynamicInputs() {
     });
     dropzone.addEventListener('click', (e) => {
       if (e.target.closest('button')) return;
-      fileInput?.click();
+      pickFiles();
     });
   }
 
@@ -661,7 +733,7 @@ function bindDynamicInputs() {
         const badgeEl = document.querySelector('.rf-badge');
         if (badgeEl) badgeEl.textContent = rfInfo.label;
         const profBadge = document.querySelector('.inspector-profile-badge');
-        if (profBadge) profBadge.textContent = `RF ${val} · H.264`;
+        if (profBadge) profBadge.textContent = `RF ${val} · ${getActiveEncoderShort()}`;
       });
       el.addEventListener('change', () => {
         persistPrefs();
@@ -675,7 +747,7 @@ function bindDynamicInputs() {
       let val = e.target.value;
       if (key === 'rf' || key === 'audioBitrate') val = Number(val);
       state.settings[key] = val;
-      state.settings.presetId = 'custom';
+      if (key !== 'encoder') state.settings.presetId = 'custom';
       persistPrefs();
       render();
     });
@@ -687,6 +759,57 @@ function bindDynamicInputs() {
       persistPrefs();
     });
   });
+}
+
+async function pickFiles() {
+  if (desktop) {
+    const picked = await desktop.pickVideos();
+    if (!picked || !picked.length) return;
+    if (state.queue.some((q) => q.isSample)) {
+      state.queue = state.queue.filter((q) => !q.isSample);
+    }
+
+    const added = picked.map((p) => ({
+      id: uid(),
+      file: null,
+      filePath: p.path,
+      name: p.name,
+      customOutputName: '',
+      size: p.size,
+      duration: 0,
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      thumbnail: null,
+      isSample: false,
+      status: 'queued',
+      progress: 0,
+      statusNote: '',
+      usedEngine: '',
+      override: null,
+      resultBlob: null,
+      outputFilePath: '',
+      resultFilename: '',
+      actualSize: null,
+      error: ''
+    }));
+
+    state.queue.push(...added);
+    toast(`Added ${added.length} video${added.length === 1 ? '' : 's'}.`, 'success');
+    render();
+
+    for (const item of added) {
+      const meta = await desktop.probeVideo(item.filePath);
+      item.duration = meta.duration;
+      item.width = meta.width;
+      item.height = meta.height;
+      item.fps = meta.fps;
+      render();
+    }
+    return;
+  }
+
+  document.getElementById('file-input')?.click();
 }
 
 async function addLocalFiles(files) {
@@ -702,38 +825,54 @@ async function addLocalFiles(files) {
     state.queue = state.queue.filter((q) => !q.isSample);
   }
 
-  const newItems = accepted.map((file) => ({
-    id: uid(),
-    file,
-    name: file.name,
-    customOutputName: '',
-    size: file.size,
-    duration: 0,
-    width: 1920,
-    height: 1080,
-    thumbnail: null,
-    isSample: false,
-    status: 'queued',
-    progress: 0,
-    statusNote: '',
-    override: null,
-    resultBlob: null,
-    resultFilename: '',
-    actualSize: null,
-    error: ''
-  }));
+  const newItems = accepted.map((file) => {
+    const filePath = desktop ? desktop.getFilePath(file) : '';
+    return {
+      id: uid(),
+      file,
+      filePath,
+      name: file.name,
+      customOutputName: '',
+      size: file.size,
+      duration: 0,
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      thumbnail: null,
+      isSample: false,
+      status: 'queued',
+      progress: 0,
+      statusNote: '',
+      usedEngine: '',
+      override: null,
+      resultBlob: null,
+      outputFilePath: '',
+      resultFilename: '',
+      actualSize: null,
+      error: ''
+    };
+  });
 
   state.queue.push(...newItems);
   toast(`Added ${newItems.length} video${newItems.length === 1 ? '' : 's'}.`, 'success');
   render();
 
   for (const item of newItems) {
-    const meta = await probeLocalVideo(item.file);
-    item.duration = meta.duration;
-    item.width = meta.width;
-    item.height = meta.height;
-    item.thumbnail = meta.thumbnail;
-    render();
+    if (desktop && item.filePath) {
+      const meta = await desktop.probeVideo(item.filePath);
+      item.duration = meta.duration;
+      item.width = meta.width;
+      item.height = meta.height;
+      item.fps = meta.fps;
+      render();
+    } else {
+      const meta = await probeLocalVideo(item.file);
+      item.duration = meta.duration;
+      item.width = meta.width;
+      item.height = meta.height;
+      item.thumbnail = meta.thumbnail;
+      render();
+    }
   }
 }
 
@@ -748,8 +887,10 @@ function loadSamples() {
         status: 'queued',
         progress: 0,
         statusNote: '',
+        usedEngine: '',
         override: null,
         resultBlob: null,
+        outputFilePath: '',
         resultFilename: '',
         actualSize: null,
         error: ''
@@ -762,6 +903,17 @@ function loadSamples() {
 }
 
 async function chooseOutputFolder() {
+  if (desktop) {
+    const folder = await desktop.pickOutputFolder();
+    if (folder) {
+      state.outputPath = folder;
+      persistPrefs();
+      toast(`Saving to: ${folder}`, 'success');
+      render();
+    }
+    return;
+  }
+
   if ('showDirectoryPicker' in window) {
     try {
       const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
@@ -776,15 +928,71 @@ async function chooseOutputFolder() {
       if (err?.name === 'AbortError') return;
     }
   }
-  toast('Enter your save path in the Save As box (compressed files will download if your browser restricts direct folder access).', 'info');
+  toast('Enter your save path in the Save As box.', 'info');
   document.getElementById('output-path-input')?.focus();
 }
 
+async function runDesktopQueue(targets) {
+  state.isEncoding = true;
+  state.cancelRequested = false;
+  render();
+
+  for (const item of targets) {
+    if (state.cancelRequested) break;
+    const eff = getEffectiveSettings(item);
+    const desiredFilename = getItemOutputName(item);
+
+    item.status = 'encoding';
+    item.progress = 1;
+    item.statusNote = 'Starting native encoder at full background priority…';
+    item.error = '';
+    render();
+
+    try {
+      const result = await desktop.compressVideo({
+        id: item.id,
+        inputPath: item.filePath,
+        outputFolder: state.outputPath,
+        desiredFilename,
+        settings: eff
+      });
+
+      item.status = 'done';
+      item.progress = 100;
+      item.actualSize = result.size;
+      item.outputFilePath = result.outputPath;
+      item.usedEngine = result.engine;
+      item.statusNote = `Saved to ${result.outputPath} (${result.engine})`;
+      render();
+    } catch (err) {
+      if (state.cancelRequested || err?.message === 'CANCELLED') {
+        item.status = 'queued';
+        item.progress = 0;
+        item.statusNote = '';
+      } else {
+        item.status = 'error';
+        item.error = err?.message || 'Compression failed.';
+      }
+      render();
+    }
+  }
+
+  state.isEncoding = false;
+  if (!state.cancelRequested) {
+    toast('All done! Compressed videos saved cleanly.', 'success');
+  }
+  render();
+}
+
 async function runCompressionQueue() {
-  const targets = state.queue.filter((q) => !q.isSample && q.file && q.status !== 'done');
+  const targets = state.queue.filter((q) => !q.isSample && (q.file || q.filePath) && q.status !== 'done');
   if (targets.length === 0) {
     toast('Add your real video files to start compressing.', 'info');
     return;
+  }
+
+  if (desktop) {
+    return runDesktopQueue(targets);
   }
 
   state.isEncoding = true;
@@ -800,7 +1008,7 @@ async function runCompressionQueue() {
     if (state.cancelRequested) break;
     const eff = getEffectiveSettings(item);
     item.status = 'encoding';
-    item.progress = 2;
+    item.progress = 1;
     item.statusNote = 'Preparing compressor…';
     item.error = '';
     render();
@@ -840,6 +1048,7 @@ async function runCompressionQueue() {
       item.resultBlob = result.blob || null;
       item.resultFilename = result.filename;
       item.actualSize = result.size || item.actualSize;
+      item.usedEngine = result.engine || '';
 
       if (result.savedDirectly) {
         item.statusNote = `Saved directly to ${state.directoryName}/${result.filename}`;
@@ -875,20 +1084,45 @@ async function runCompressionQueue() {
   render();
 }
 
+async function handleUpdateClick() {
+  if (!desktop) return;
+  const u = state.updateStatus;
+  if (u.state === 'available') {
+    toast(`Downloading CrispPress v${u.version}…`, 'info');
+    await desktop.downloadUpdate();
+  } else if (u.state === 'ready') {
+    await desktop.installUpdate();
+  } else {
+    state.updateStatus = { state: 'checking', message: 'Checking for updates…' };
+    render();
+    const res = await desktop.checkForUpdates();
+    if (res?.state === 'dev' || res?.state === 'error') {
+      state.updateStatus = { state: 'idle', message: res.message || '' };
+      toast(res.message || 'Could not check updates.', 'info');
+      render();
+    }
+  }
+}
+
 function handleAction(action, el, e) {
   switch (action) {
     case 'pick-files':
-      document.getElementById('file-input')?.click();
+      pickFiles();
       break;
     case 'load-samples':
       loadSamples();
       break;
+    case 'handle-update':
+      handleUpdateClick();
+      break;
     case 'apply-preset': {
       const preset = PRESETS.find((p) => p.id === el.dataset.preset);
       if (preset) {
+        const keepEncoder = desktop ? state.settings.encoder : 'libx264';
         state.settings = {
           ...state.settings,
           ...preset.settings,
+          encoder: keepEncoder,
           presetId: preset.id
         };
         persistPrefs();
@@ -914,9 +1148,13 @@ function handleAction(action, el, e) {
       state.queue = [];
       render();
       break;
-    case 'download-item': {
+    case 'open-result': {
       const item = state.queue.find((q) => q.id === el.dataset.id);
-      if (item?.resultBlob) {
+      if (!item) break;
+      if (desktop && item.outputFilePath) {
+        const folder = item.outputFilePath.replace(/[\\/][^\\/]+$/, '');
+        desktop.openFolder(folder);
+      } else if (item.resultBlob) {
         saveBlobToDestination(item.resultBlob, item.resultFilename || getItemOutputName(item), state.directoryHandle);
       }
       break;
@@ -982,7 +1220,11 @@ function handleAction(action, el, e) {
       break;
     case 'stop-encoding':
       state.cancelRequested = true;
-      abortBrowserCompression();
+      if (desktop) {
+        desktop.cancelCompression();
+      } else {
+        abortBrowserCompression();
+      }
       toast('Stopping compression…', 'info');
       break;
     default:
@@ -996,4 +1238,64 @@ document.addEventListener('click', (e) => {
   handleAction(el.dataset.action, el, e);
 });
 
+async function initDesktopBridge() {
+  if (!desktop) return;
+
+  try {
+    const info = await desktop.getAppInfo();
+    if (info?.version) state.appVersion = info.version;
+  } catch { /* ignore */ }
+
+  try {
+    const enc = await desktop.detectEncoders();
+    if (enc?.available?.length) {
+      state.fastestEncoder = enc.fastest;
+      state.desktopEncoders = [
+        { id: 'auto', label: `Auto Fastest (${enc.fastest.short})`, short: enc.fastest.short },
+        ...enc.available
+      ];
+    }
+  } catch { /* ignore */ }
+
+  desktop.onProgress((data) => {
+    const item = state.queue.find((q) => q.id === data.id);
+    if (!item || item.status !== 'encoding') return;
+    item.progress = data.percent;
+    item.usedEngine = data.engine;
+    const parts = [data.engine, `${data.percent}%`];
+    if (data.durationSec > 0 && data.processedSec > 0) {
+      parts.push(`${formatDuration(data.processedSec)} / ${formatDuration(data.durationSec)}`);
+    }
+    if (data.speed) parts.push(`${data.speed} speed`);
+    if (data.fps) parts.push(`${data.fps} fps`);
+    if (data.etaSec > 1) parts.push(`~${formatEta(data.etaSec)} left`);
+    item.statusNote = parts.join(' · ');
+
+    const row = document.querySelector(`.queue-item[data-id="${item.id}"]`);
+    const fill = row?.querySelector('.progress-fill');
+    const pill = row?.querySelector('.status-pill');
+    const note = row?.querySelector('.item-status-note');
+    if (fill) fill.style.width = `${data.percent}%`;
+    if (pill) pill.textContent = `${data.percent}%`;
+    if (note) note.textContent = item.statusNote;
+  });
+
+  desktop.onUpdateStatus((status) => {
+    state.updateStatus = status;
+    if (status.state === 'available') {
+      toast(`New version v${status.version} available — click Update in the top bar!`, 'success');
+    } else if (status.state === 'up-to-date') {
+      toast(status.message, 'info');
+    } else if (status.state === 'ready') {
+      toast(`v${status.version} downloaded — click Restart to Update!`, 'success');
+    } else if (status.state === 'error' && status.message) {
+      toast(status.message, 'info');
+    }
+    render();
+  });
+
+  render();
+}
+
 render();
+initDesktopBridge();

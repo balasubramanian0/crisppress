@@ -1,0 +1,59 @@
+name: Build Windows Desktop App
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install web dependencies and build UI
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Copy built UI into desktop package
+        shell: pwsh
+        run: |
+          if (Test-Path desktop/dist) { Remove-Item -Recurse -Force desktop/dist }
+          Copy-Item -Recurse dist desktop/dist
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Build Windows installer (.exe) and publish release
+        working-directory: desktop
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ("${{ github.ref }}" -like "refs/tags/v*") {
+            npx electron-builder --win nsis portable --publish always
+          } else {
+            npx electron-builder --win nsis portable --publish never
+          }
+
+      - name: Upload Windows installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: CrispPress-Windows
+          path: |
+            desktop/release/*.exe
+            desktop/release/latest.yml
+            desktop/release/*.blockmap
+          if-no-files-found: error

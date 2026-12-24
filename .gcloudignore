@@ -1,4 +1,6 @@
 .git/
+.github/
+desktop/
 .env*
 node_modules/.cache/
 .cache/

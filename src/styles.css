@@ -163,6 +163,8 @@ pre,
 .topbar-right-note {
   display: flex;
   align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .local-badge {
@@ -173,6 +175,28 @@ pre,
   padding: 5px 11px;
   border-radius: 999px;
   white-space: nowrap;
+}
+
+.hw-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--emerald);
+  background: var(--emerald-soft);
+  border: 1px solid rgba(52, 179, 126, 0.28);
+  padding: 5px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.update-btn {
+  text-decoration: none;
+}
+
+.update-btn.ready {
+  background: var(--emerald);
+  border-color: var(--emerald);
+  color: #0b1912;
 }
 
 /* Main Container */
