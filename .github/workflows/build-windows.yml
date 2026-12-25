@@ -1,4 +1,4 @@
-name: Build Windows Desktop App
+name: Build Python Windows App
 
 on:
   push:
@@ -17,43 +17,50 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
         with:
-          node-version: 22
+          python-version: '3.13'
 
-      - name: Install web dependencies and build UI
+      - name: Install Python dependencies
         run: |
-          npm install --no-audit --no-fund
-          npm run build
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
 
-      - name: Copy built UI into desktop package
+      - name: Run Python unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Build single-file Windows .exe with PyInstaller
+        env:
+          TAG_NAME: ${{ github.ref_name }}
         shell: pwsh
         run: |
-          if (Test-Path desktop/dist) { Remove-Item -Recurse -Force desktop/dist }
-          Copy-Item -Recurse dist desktop/dist
+          $version = if ($env:TAG_NAME -match '^v(.+)$') { $matches[1] } else { '2.0.0' }
+          $outName = "CrispPress-$version-Windows"
+          pyinstaller --noconfirm --clean --onefile --windowed `
+            --name $outName `
+            --icon assets/icon.ico `
+            --add-data "assets;assets" `
+            --collect-binaries imageio_ffmpeg `
+            main.py
+          Write-Host "Built dist/$outName.exe"
 
-      - name: Install desktop dependencies
-        working-directory: desktop
-        run: npm install --no-audit --no-fund
-
-      - name: Build Windows installer (.exe) and publish release
-        working-directory: desktop
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if ("${{ github.ref }}" -like "refs/tags/v*") {
-            npx electron-builder --win nsis portable --publish always
-          } else {
-            npx electron-builder --win nsis portable --publish never
-          }
-
-      - name: Upload Windows installer artifacts
+      - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CrispPress-Windows
-          path: |
-            desktop/release/*.exe
-            desktop/release/latest.yml
-            desktop/release/*.blockmap
+          name: CrispPress-Windows-Python
+          path: dist/*.exe
           if-no-files-found: error
+
+      - name: Publish GitHub Release on v* tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $files = Get-ChildItem -Path "dist" -Filter "*.exe" | ForEach-Object { $_.FullName }
+          gh release create $tag $files `
+            --title "CrispPress $tag (Pure Python Desktop)" `
+            --notes "100% Python 3.13 + PySide6 rewrite of CrispPress with bundled FFmpeg, auto GPU acceleration (NVENC / Intel QSV / AMD), full background speed, original filenames preserved, and in-app updates." `
+            --latest
